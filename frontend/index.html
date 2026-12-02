@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PDF Editor</title>
+  <link rel="stylesheet" href="/styles.css?v=15" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="toolbar" id="main-header">
+      <div class="toolbar-left">
+        <button id="back-btn" class="icon-btn hidden" title="Back / Close">←</button>
+        <button id="sidebar-toggle-btn" class="icon-btn" title="Pages">☰</button>
+        <label class="icon-btn open-pill" for="pdf-upload" title="Open PDF">
+          <span>Open</span>
+          <input id="pdf-upload" type="file" accept="application/pdf" hidden />
+        </label>
+      </div>
+
+      <div class="toolbar-center">
+        <span id="file-name" class="file-title">PDF Editor</span>
+      </div>
+
+      <div class="toolbar-right" id="header-actions">
+        <button id="undo-btn" class="icon-btn" title="Undo" disabled>↶</button>
+        <button id="redo-btn" class="icon-btn" title="Redo" disabled>↷</button>
+        <button id="delete-item-btn" class="icon-btn hidden" title="Delete Selected" disabled>🗑</button>
+        <button id="search-toggle-btn" class="icon-btn" title="Search">🔍</button>
+        <button id="zoom-out-btn" class="icon-btn desktop-only" title="Zoom Out">−</button>
+        <span id="zoom-label" class="zoom-label desktop-only">100%</span>
+        <button id="zoom-in-btn" class="icon-btn desktop-only" title="Zoom In">+</button>
+        <button id="export-btn" class="save-link" disabled>Save</button>
+      </div>
+
+      <!-- Shown when inline text editor is active (matches reference ✓ bar) -->
+      <div class="toolbar-right hidden" id="edit-header-actions">
+        <button id="edit-undo-btn" class="icon-btn" title="Undo">↶</button>
+        <button id="edit-redo-btn" class="icon-btn" title="Redo">↷</button>
+        <button id="edit-delete-btn" class="icon-btn danger-text hidden" title="Delete Text">🗑</button>
+        <button id="edit-done-btn" class="check-btn" title="Apply">✓</button>
+      </div>
+    </header>
+
+    <!-- Search Bar (Ctrl+F / 🔍) -->
+    <div id="search-bar" class="search-bar hidden">
+      <input id="search-input" type="text" placeholder="Search text in PDF..." />
+      <span id="search-count" class="search-count">0 matches</span>
+      <button id="search-prev-btn" class="pill-btn">↑</button>
+      <button id="search-next-btn" class="pill-btn">↓</button>
+      <button id="search-close-btn" class="pill-btn">✕</button>
+    </div>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <span>Pages</span>
+          <span id="page-count-badge" class="badge">0</span>
+        </div>
+        <div id="thumbnails-list" class="thumbnails-list"></div>
+      </aside>
+
+      <main class="canvas-viewport" id="viewport">
+        <!-- Home / Choose PDF File Screen (matches reference image 3) -->
+        <div id="empty-state" class="empty-state">
+          <div class="picker-screen">
+            <h2 class="picker-heading">Choose PDF File</h2>
+            <div class="picker-cards">
+              <label class="source-card active" for="pdf-upload">
+                <span class="source-icon">📁</span>
+                <span>My File</span>
+              </label>
+              <button type="button" class="source-card" id="sample-btn">
+                <span class="source-icon">📄</span>
+                <span>Sample PDF</span>
+              </button>
+            </div>
+            <div class="picker-bottom">
+              <label class="btn-red-full" for="pdf-upload">Select PDF File</label>
+            </div>
+          </div>
+        </div>
+
+        <div id="pages-container" class="pages-container"></div>
+      </main>
+    </div>
+
+    <!-- Floating Page Indicator Pill (< 1/3 >) -->
+    <div id="page-pill-bar" class="page-pill-bar hidden">
+      <button id="prev-page-btn" class="circle-nav-btn" title="Previous Page">‹</button>
+      <div class="page-pill-red">
+        <input id="page-jump-input" type="number" min="1" value="1" />
+        <span id="page-total-label">/ 1</span>
+      </div>
+      <button id="next-page-btn" class="circle-nav-btn" title="Next Page">›</button>
+    </div>
+
+    <!-- Bottom Tool Dock (matches reference image 4) -->
+    <nav class="bottom-dock" id="tools-bar">
+      <button class="dock-btn" data-tool="editText" title="Edit or Move existing text">
+        <span class="dock-icon">T<sub>T</sub></span>
+        <span class="dock-label">Edit Text</span>
+      </button>
+      <button class="dock-btn" data-tool="text" title="Add new text">
+        <span class="dock-icon">T+</span>
+        <span class="dock-label">Add Text</span>
+      </button>
+      <button class="dock-btn" data-tool="highlight" title="Highlight">
+        <span class="dock-icon">🖍</span>
+        <span class="dock-label">Highlight</span>
+      </button>
+      <button class="dock-btn" data-tool="signature" title="Add Signature">
+        <span class="dock-icon">✍</span>
+        <span class="dock-label">Add Sign</span>
+      </button>
+      <button class="dock-btn" data-tool="draw" title="Draw">
+        <span class="dock-icon">✎</span>
+        <span class="dock-label">Draw</span>
+      </button>
+      <button class="dock-btn" data-tool="rect" title="Rectangle">
+        <span class="dock-icon">▢</span>
+        <span class="dock-label">Rect</span>
+      </button>
+      <button class="dock-btn" data-tool="circle" title="Circle">
+        <span class="dock-icon">◯</span>
+        <span class="dock-label">Circle</span>
+      </button>
+      <button class="dock-btn" data-tool="arrow" title="Arrow">
+        <span class="dock-icon">↗</span>
+        <span class="dock-label">Arrow</span>
+      </button>
+      <button class="dock-btn" data-tool="image" title="Insert Image">
+        <span class="dock-icon">🖼</span>
+        <span class="dock-label">Image</span>
+      </button>
+      <button class="dock-btn" data-tool="whiteout" title="Whiteout">
+        <span class="dock-icon">▭</span>
+        <span class="dock-label">Whiteout</span>
+      </button>
+      <button class="dock-btn" data-tool="redact" title="Permanent Redact">
+        <span class="dock-icon">■</span>
+        <span class="dock-label">Redact</span>
+      </button>
+      <button class="dock-btn" data-tool="crop" title="Crop">
+        <span class="dock-icon">✂</span>
+        <span class="dock-label">Crop</span>
+      </button>
+      <button class="dock-btn active" data-tool="select" title="Select text or items">
+        <span class="dock-icon">↖</span>
+        <span class="dock-label">Select</span>
+      </button>
+      <button class="dock-btn" data-tool="hand" id="hand-tool-btn" data-tool-name="pan" title="Scroll / Pan">
+        <span class="dock-icon">✋</span>
+        <span class="dock-label">Hand</span>
+      </button>
+    </nav>
+
+    <!-- Bottom Keyboard-Docked Rich Text Formatting Bar (matches reference images 1 & 2) -->
+    <div id="text-format-dock" class="format-dock hidden">
+      <div id="format-subrow" class="format-subrow"></div>
+      <div class="format-mainrow">
+        <button type="button" class="fmt-circle active" data-tab="weight" title="Font Weight & Family">Tt</button>
+        <button type="button" class="fmt-circle" data-tab="size" title="Font Size">Aa</button>
+        <button type="button" class="fmt-circle" data-tab="color" title="Text Color">A≡</button>
+        <label class="fmt-color-ring" title="Custom Color">
+          <input id="fmt-color-input" type="color" value="#111827" />
+        </label>
+        <div class="fmt-pill-group">
+          <button type="button" id="fmt-bold-btn" title="Bold"><b>B</b></button>
+          <button type="button" id="fmt-italic-btn" title="Italic"><i>I</i></button>
+          <button type="button" id="fmt-underline-btn" title="Underline"><u>U</u></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden Inputs -->
+  <input id="image-upload" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+  <input id="color-picker" type="color" value="#e5322d" hidden />
+  <input id="size-input" type="number" value="16" hidden />
+
+  <!-- Floating Text-Selection Action Menu -->
+  <div id="text-selection-menu" class="floating-menu hidden">
+    <button data-action="edit">Edit</button>
+    <button data-action="highlight">Highlight</button>
+    <button data-action="underline">Underline</button>
+    <button data-action="strikeout">Strike</button>
+    <button data-action="redact" class="danger">Redact</button>
+    <button data-action="copy">Copy</button>
+  </div>
+
+  <!-- Signature Pad Modal -->
+  <div id="signature-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Draw Signature</h3>
+        <button id="sig-close-btn" class="icon-btn">✕</button>
+      </div>
+      <canvas id="signature-pad" width="460" height="180"></canvas>
+      <div class="modal-footer">
+        <button id="sig-clear-btn" class="pill-btn">Clear</button>
+        <button id="sig-use-btn" class="btn-red">Use Signature</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js?v=15"></script>
+</body>
+</html>

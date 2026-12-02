@@ -1,0 +1,517 @@
+import base64
+import html as html_lib
+import math
+import pymupdf as fitz
+
+from backend.models import EditRequest
+
+
+def hex_to_rgb(hex_color: str) -> tuple[float, float, float]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    if len(cleaned) != 6:
+        return (0.0, 0.0, 0.0)
+    r = int(cleaned[0:2], 16) / 255.0
+    g = int(cleaned[2:4], 16) / 255.0
+    b = int(cleaned[4:6], 16) / 255.0
+    return (r, g, b)
+
+
+def decode_data_url(data_url: str) -> bytes:
+    if "," in data_url:
+        _, encoded = data_url.split(",", 1)
+    else:
+        encoded = data_url
+    return base64.b64decode(encoded)
+
+
+def inspect_pdf(pdf_bytes: bytes) -> dict:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pages = []
+        for idx, page in enumerate(doc):
+            rect = page.rect
+            pages.append(
+                {
+                    "index": idx,
+                    "width": round(rect.width, 2),
+                    "height": round(rect.height, 2),
+                    "rotation": page.rotation,
+                }
+            )
+        return {"page_count": len(doc), "pages": pages}
+    finally:
+        doc.close()
+
+
+def _classify_font(raw_font: str, flags: int) -> tuple[str, bool, bool]:
+    """Infer (font_family, bold, italic) from PDF span font name and flags."""
+    low = raw_font.lower()
+    bold = bool(flags & 16) or any(k in low for k in ("bold", "black", "heavy", "semibold", "demi"))
+    italic = bool(flags & 2) or any(k in low for k in ("italic", "oblique", "slant"))
+    if any(k in low for k in ("times", "georgia", "garamond", "palatino", "cambria", "serif")):
+        family = "serif"
+    elif any(k in low for k in ("courier", "consolas", "menlo", "monaco", "mono")):
+        family = "mono"
+    else:
+        family = "sans"
+    return family, bold, italic
+
+
+def _resolve_pymupdf_font(family: str, bold: bool, italic: bool) -> str:
+    table = {
+        "sans": ("helv", "hebo", "heit", "hebi"),
+        "serif": ("tiro", "tibo", "tiit", "tibi"),
+        "mono": ("cour", "cobo", "coit", "cobi"),
+    }
+    reg, bld, itl, b_itl = table.get(family, table["sans"])
+    if bold and italic:
+        return b_itl
+    if bold:
+        return bld
+    if italic:
+        return itl
+    return reg
+
+
+def _draw_text_underline(
+    page: fitz.Page,
+    x0: float,
+    y0: float,
+    text: str,
+    fontsize: float,
+    fontname: str,
+    color: tuple[float, float, float],
+    opacity: float = 1.0,
+) -> None:
+    for idx, line in enumerate(text.split("\n")):
+        if not line.strip():
+            continue
+        w = fitz.get_text_length(line, fontname=fontname, fontsize=fontsize)
+        y_line = y0 + idx * fontsize * 1.25 + fontsize * 1.02
+        shape = page.new_shape()
+        shape.draw_line(fitz.Point(x0, y_line), fitz.Point(x0 + w, y_line))
+        shape.finish(color=color, width=max(0.8, fontsize * 0.07), stroke_opacity=opacity)
+        shape.commit()
+    table = {
+        "sans": ("helv", "hebo", "heit", "hebi"),
+        "serif": ("tiro", "tibo", "tiit", "tibi"),
+        "mono": ("cour", "cobo", "coit", "cobi"),
+    }
+    reg, bld, itl, b_itl = table.get(family, table["sans"])
+    if bold and italic:
+        return b_itl
+    if bold:
+        return bld
+    if italic:
+        return itl
+    return reg
+
+
+def extract_text_lines(pdf_bytes: bytes) -> dict:
+    """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pages_out = []
+        for idx, page in enumerate(doc):
+            pw = page.rect.width or 1.0
+            ph = page.rect.height or 1.0
+            raw_dict = page.get_text("dict")
+            paragraphs_out = []
+
+            for block in raw_dict.get("blocks", []):
+                if block.get("type") != 0:
+                    continue
+
+                raw_lines = []
+                for line in block.get("lines", []):
+                    spans = line.get("spans", [])
+                    text = "".join(sp.get("text", "") for sp in spans).strip()
+                    if not text:
+                        continue
+                    x0, y0, x1, y1 = line["bbox"]
+                    line_runs = []
+                    for sp in spans:
+                        sp_text = sp.get("text", "")
+                        if not sp_text:
+                            continue
+                        sp_color = f"#{int(sp.get('color', 0)):06x}"
+                        sp_fam, sp_bold, sp_ital = _classify_font(
+                            str(sp.get("font", "")),
+                            int(sp.get("flags", 0)),
+                        )
+                        line_runs.append(
+                            {
+                                "text": sp_text,
+                                "font_size": round(float(sp.get("size", 12.0)), 2),
+                                "font_family": sp_fam,
+                                "bold": sp_bold,
+                                "italic": sp_ital,
+                                "underline": False,
+                                "color": sp_color,
+                            }
+                        )
+                    first_run = line_runs[0]
+                    raw_lines.append(
+                        {
+                            "text": text,
+                            "runs": line_runs,
+                            "x0": x0,
+                            "y0": y0,
+                            "x1": x1,
+                            "y1": y1,
+                            "font_size": first_run["font_size"],
+                            "font_family": first_run["font_family"],
+                            "bold": first_run["bold"],
+                            "italic": first_run["italic"],
+                            "color": first_run["color"],
+                        }
+                    )
+
+                if not raw_lines:
+                    continue
+
+                # Group consecutive lines within the block into paragraphs when style & spacing match
+                groups: list[list[dict]] = [[raw_lines[0]]]
+                for ln in raw_lines[1:]:
+                    prev = groups[-1][-1]
+                    line_h = max(1.0, prev["y1"] - prev["y0"])
+                    v_gap = ln["y0"] - prev["y1"]
+                    same_style = (
+                        abs(ln["font_size"] - prev["font_size"]) <= 0.8
+                        and ln["color"] == prev["color"]
+                    )
+                    same_col = abs(ln["x0"] - groups[-1][0]["x0"]) <= 20.0
+                    tight_spacing = -line_h * 0.25 <= v_gap <= line_h * 0.65
+                    if same_style and same_col and tight_spacing:
+                        groups[-1].append(ln)
+                    else:
+                        groups.append([ln])
+
+                for grp in groups:
+                    gx0 = min(item["x0"] for item in grp)
+                    gy0 = min(item["y0"] for item in grp)
+                    gx1 = max(item["x1"] for item in grp)
+                    gy1 = max(item["y1"] for item in grp)
+                    joined_text = " ".join(item["text"] for item in grp) if len(grp) > 1 else grp[0]["text"]
+                    merged_runs: list[dict] = []
+                    for g_idx, item in enumerate(grp):
+                        if g_idx > 0 and merged_runs:
+                            merged_runs.append({**merged_runs[-1], "text": " "})
+                        merged_runs.extend(item["runs"])
+                    paragraphs_out.append(
+                        {
+                            "text": joined_text,
+                            "runs": merged_runs,
+                            "x": max(0.0, min(1.0, gx0 / pw)),
+                            "y": max(0.0, min(1.0, gy0 / ph)),
+                            "width": max(0.01, min(1.0, (gx1 - gx0) / pw)),
+                            "height": max(0.01, min(1.0, (gy1 - gy0) / ph)),
+                            "font_size": grp[0]["font_size"],
+                            "font_family": grp[0]["font_family"],
+                            "bold": grp[0]["bold"],
+                            "italic": grp[0]["italic"],
+                            "color": grp[0]["color"],
+                        }
+                    )
+
+            pages_out.append({"page_index": idx, "lines": paragraphs_out})
+        return {"pages": pages_out}
+    finally:
+        doc.close()
+
+
+def render_clean_page_png(
+    pdf_bytes: bytes,
+    page_index: int,
+    rects: list,
+    rotation_delta: int = 0,
+    scale: float = 1.35,
+) -> bytes:
+    """Remove specified text rects transparently and render the clean background page as PNG."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if not (0 <= page_index < len(doc)):
+            raise ValueError("Invalid page_index")
+        page = doc[page_index]
+        if rects:
+            for r in rects:
+                rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
+                page.add_redact_annot(rect, fill=False)
+            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+        if rotation_delta % 360 != 0:
+            page.set_rotation((page.rotation + rotation_delta) % 360)
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        return pix.tobytes("png")
+    finally:
+        doc.close()
+
+
+def _runs_to_html(runs: list) -> str:
+    family_map = {
+        "sans": "Helvetica, Arial, sans-serif",
+        "serif": "'Times New Roman', Georgia, serif",
+        "mono": "'Courier New', Consolas, monospace",
+    }
+    parts = []
+    for r in runs:
+        fam = family_map.get(r.font_family, "Helvetica, Arial, sans-serif")
+        weight = "bold" if r.bold else "normal"
+        style = "italic" if r.italic else "normal"
+        deco = "underline" if r.underline else "none"
+        escaped = html_lib.escape(r.text).replace("\n", "<br/>")
+        parts.append(
+            f'<span style="font-family:{fam};font-size:{r.font_size}pt;'
+            f'font-weight:{weight};font-style:{style};text-decoration:{deco};'
+            f'color:{r.color};">{escaped}</span>'
+        )
+    return f'<div style="margin:0;padding:0;line-height:1.25;">{"".join(parts)}</div>'
+
+
+def _to_pdf_rect(page: fitz.Page, x: float, y: float, w: float, h: float) -> fitz.Rect:
+    pw = page.rect.width
+    ph = page.rect.height
+    x0 = x * pw
+    y0 = y * ph
+    x1 = (x + w) * pw
+    y1 = (y + h) * ph
+    return fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        page_count = len(doc)
+
+        # 1. True Redactions (solid fill) & Transparent Text Replacements (preserves background)
+        redacted_pages: set[int] = set()
+        for r in req.redactions:
+            if 0 <= r.page_index < page_count:
+                page = doc[r.page_index]
+                rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
+                page.add_redact_annot(rect, fill=hex_to_rgb(r.fill_color))
+                redacted_pages.add(r.page_index)
+        for p_idx in redacted_pages:
+            doc[p_idx].apply_redactions()
+
+        replaced_pages: set[int] = set()
+        for rep in req.text_replacements:
+            if 0 <= rep.page_index < page_count:
+                page = doc[rep.page_index]
+                rect = _to_pdf_rect(page, rep.orig_x, rep.orig_y, rep.orig_width, rep.orig_height)
+                page.add_redact_annot(rect, fill=False)
+                replaced_pages.add(rep.page_index)
+        for p_idx in replaced_pages:
+            doc[p_idx].apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+
+        # Write replacement text in place (or at new dragged position)
+        for rep in req.text_replacements:
+            if not (0 <= rep.page_index < page_count) or (not rep.new_text.strip() and not rep.runs):
+                continue
+            page = doc[rep.page_index]
+            pw, ph = page.rect.width, page.rect.height
+            x0 = rep.x * pw
+            y0 = rep.y * ph
+            rect = fitz.Rect(
+                x0,
+                y0,
+                min(pw - 8, max(x0 + rep.width * pw, x0 + pw * 0.65)),
+                min(ph - 8, max(y0 + rep.height * ph, y0 + rep.font_size * 3.0)),
+            )
+            if rep.runs:
+                page.insert_htmlbox(rect, _runs_to_html(rep.runs))
+                continue
+            fontname = _resolve_pymupdf_font(rep.font_family, rep.bold, rep.italic)
+            written = page.insert_textbox(
+                rect,
+                rep.new_text,
+                fontsize=rep.font_size,
+                fontname=fontname,
+                color=hex_to_rgb(rep.color),
+            )
+            if written < 0:
+                page.insert_text(
+                    fitz.Point(x0, y0 + rep.font_size * 0.88),
+                    rep.new_text,
+                    fontsize=rep.font_size,
+                    fontname=fontname,
+                    color=hex_to_rgb(rep.color),
+                )
+            if rep.underline:
+                _draw_text_underline(
+                    page,
+                    x0,
+                    y0,
+                    rep.new_text,
+                    rep.font_size,
+                    fontname,
+                    hex_to_rgb(rep.color),
+                )
+
+        # 2. Native Text Markups (Highlight, Underline, Strikeout, Squiggly)
+        for m in req.text_markups:
+            if not (0 <= m.page_index < page_count):
+                continue
+            page = doc[m.page_index]
+            pdf_rects = [_to_pdf_rect(page, r.x, r.y, r.width, r.height) for r in m.rects]
+            rgb = hex_to_rgb(m.color)
+            if m.kind == "highlight":
+                annot = page.add_highlight_annot(pdf_rects)
+            elif m.kind == "underline":
+                annot = page.add_underline_annot(pdf_rects)
+            elif m.kind == "strikeout":
+                annot = page.add_strikeout_annot(pdf_rects)
+            else:
+                annot = page.add_squiggly_annot(pdf_rects)
+            annot.set_colors(stroke=rgb)
+            annot.set_opacity(m.opacity)
+            annot.update()
+
+        # 3. Freehand Draws & Highlights
+        for d in req.draws:
+            if not (0 <= d.page_index < page_count):
+                continue
+            page = doc[d.page_index]
+            pw, ph = page.rect.width, page.rect.height
+            pts = [fitz.Point(px * pw, py * ph) for px, py in d.points]
+            color = hex_to_rgb(d.color)
+            opacity = 0.35 if d.is_highlight else d.opacity
+            shape = page.new_shape()
+            shape.draw_polyline(pts)
+            shape.finish(
+                color=color,
+                width=d.stroke_width,
+                stroke_opacity=opacity,
+                lineCap=1,
+                lineJoin=1,
+            )
+            shape.commit()
+
+        # 3. Geometric Shapes (Rect, Circle/Ellipse, Line, Arrow)
+        for s in req.shapes:
+            if not (0 <= s.page_index < page_count):
+                continue
+            page = doc[s.page_index]
+            pw, ph = page.rect.width, page.rect.height
+            x0, y0 = s.x * pw, s.y * ph
+            x1, y1 = (s.x + s.width) * pw, (s.y + s.height) * ph
+            stroke = hex_to_rgb(s.stroke_color)
+            fill = hex_to_rgb(s.fill_color) if s.fill_color else None
+            shape = page.new_shape()
+
+            if s.shape == "rect":
+                rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                shape.draw_rect(rect)
+            elif s.shape == "circle":
+                rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+                shape.draw_oval(rect)
+            elif s.shape in ("line", "arrow"):
+                p1 = fitz.Point(x0, y0)
+                p2 = fitz.Point(x1, y1)
+                shape.draw_line(p1, p2)
+                if s.shape == "arrow":
+                    angle = math.atan2(y1 - y0, x1 - x0)
+                    head_len = max(10.0, s.stroke_width * 4.0)
+                    a1 = angle + math.pi * 0.82
+                    a2 = angle - math.pi * 0.82
+                    shape.draw_line(
+                        p2,
+                        fitz.Point(x1 + head_len * math.cos(a1), y1 + head_len * math.sin(a1)),
+                    )
+                    shape.draw_line(
+                        p2,
+                        fitz.Point(x1 + head_len * math.cos(a2), y1 + head_len * math.sin(a2)),
+                    )
+
+            shape.finish(
+                color=stroke,
+                fill=fill if s.shape in ("rect", "circle") else None,
+                width=s.stroke_width,
+                stroke_opacity=s.opacity,
+                fill_opacity=s.opacity if fill else 1.0,
+                lineCap=1,
+                lineJoin=1,
+            )
+            shape.commit()
+
+        # 4. Images & Signatures
+        for img in req.images:
+            if not (0 <= img.page_index < page_count):
+                continue
+            page = doc[img.page_index]
+            rect = _to_pdf_rect(page, img.x, img.y, img.width, img.height)
+            img_bytes = decode_data_url(img.data_url)
+            page.insert_image(rect, stream=img_bytes, keep_proportion=False)
+
+        # 5. Text Annotations
+        for t in req.texts:
+            if not (0 <= t.page_index < page_count) or (not t.text.strip() and not t.runs):
+                continue
+            page = doc[t.page_index]
+            rect = _to_pdf_rect(page, t.x, t.y, t.width, t.height)
+            color = hex_to_rgb(t.color)
+            # Expand height if text needs more vertical space so it doesn't clip
+            rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
+            if t.runs:
+                page.insert_htmlbox(rect, _runs_to_html(t.runs))
+                continue
+            t_font = _resolve_pymupdf_font(t.font_family, t.bold, t.italic)
+            page.insert_textbox(
+                rect,
+                t.text,
+                fontsize=t.font_size,
+                fontname=t_font,
+                color=color,
+                fill_opacity=t.opacity,
+            )
+            if t.underline:
+                _draw_text_underline(
+                    page,
+                    rect.x0,
+                    rect.y0,
+                    t.text,
+                    t.font_size,
+                    t_font,
+                    color,
+                    t.opacity,
+                )
+
+        # 6. Per-page Crop & Rotation
+        deleted_indices: set[int] = set()
+        for pop in req.pages:
+            if not (0 <= pop.page_index < page_count):
+                continue
+            if pop.delete:
+                deleted_indices.add(pop.page_index)
+                continue
+            page = doc[pop.page_index]
+            if pop.crop is not None:
+                c = pop.crop
+                crop_rect = _to_pdf_rect(page, c.x, c.y, c.width, c.height)
+                # Intersect with existing mediaBox to keep valid bounds
+                crop_rect = crop_rect & page.mediabox
+                if not crop_rect.is_empty:
+                    page.set_cropbox(crop_rect)
+            if pop.rotate_delta % 360 != 0:
+                page.set_rotation((page.rotation + pop.rotate_delta) % 360)
+
+        # 7. Page Reorder & Deletion
+        if req.page_order is not None:
+            final_order = [
+                idx
+                for idx in req.page_order
+                if 0 <= idx < page_count and idx not in deleted_indices
+            ]
+        else:
+            final_order = [idx for idx in range(page_count) if idx not in deleted_indices]
+
+        if not final_order:
+            raise ValueError("Cannot export a PDF with zero remaining pages.")
+
+        if final_order != list(range(page_count)):
+            doc.select(final_order)
+
+        return doc.tobytes(garbage=3, deflate=True)
+    finally:
+        doc.close()

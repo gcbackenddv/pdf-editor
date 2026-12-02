@@ -1,0 +1,107 @@
+from pathlib import Path
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+
+from backend.models import CleanPageRequest, EditRequest
+from backend.pdf_service import apply_edits, extract_text_lines, inspect_pdf, render_clean_page_png
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+
+app = FastAPI(title="PDF Editor API", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/pdf/info")
+def pdf_info(file: UploadFile = File(...)) -> dict:
+    raw = file.file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    try:
+        return inspect_pdf(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid PDF: {exc}") from exc
+
+
+@app.post("/api/pdf/text-blocks")
+def pdf_text_blocks(file: UploadFile = File(...)) -> dict:
+    raw = file.file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    try:
+        return extract_text_lines(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid PDF: {exc}") from exc
+
+
+@app.post("/api/pdf/render-clean-page")
+def pdf_render_clean_page(
+    file: UploadFile = File(...),
+    payload: str = Form(...),
+) -> Response:
+    raw = file.file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    try:
+        req = CleanPageRequest.model_validate_json(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+    try:
+        png_bytes = render_clean_page_png(
+            raw,
+            page_index=req.page_index,
+            rects=req.rects,
+            rotation_delta=req.rotation_delta,
+            scale=req.scale,
+        )
+        return Response(content=png_bytes, media_type="image/png")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to render page: {exc}") from exc
+
+
+@app.post("/api/pdf/apply")
+def pdf_apply(
+    file: UploadFile = File(...),
+    operations: str = Form(...),
+) -> Response:
+    raw = file.file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+
+    try:
+        edit_req = EditRequest.model_validate_json(operations)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+    try:
+        output_bytes = apply_edits(raw, edit_req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to process PDF: {exc}") from exc
+
+    filename = Path(file.filename or "document.pdf").stem + "_edited.pdf"
+    return Response(
+        content=output_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+if FRONTEND_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

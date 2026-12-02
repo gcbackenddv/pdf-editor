@@ -1,0 +1,131 @@
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class CropBox(BaseModel):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+
+
+class PageOp(BaseModel):
+    page_index: int = Field(ge=0)
+    rotate_delta: int = 0
+    delete: bool = False
+    crop: CropBox | None = None
+
+
+class TextRun(BaseModel):
+    text: str
+    font_size: float = Field(gt=1.0, le=200.0, default=12.0)
+    font_family: Literal["sans", "serif", "mono"] = "sans"
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str = "#111827"
+
+
+class TextOp(BaseModel):
+    page_index: int = Field(ge=0)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0, default=0.3)
+    height: float = Field(gt=0.0, le=1.0, default=0.08)
+    text: str
+    runs: list[TextRun] = Field(default_factory=list)
+    font_size: float = Field(gt=1.0, le=200.0, default=16.0)
+    font_family: Literal["sans", "serif", "mono"] = "sans"
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str = "#111827"
+    opacity: float = Field(ge=0.05, le=1.0, default=1.0)
+
+
+class DrawOp(BaseModel):
+    page_index: int = Field(ge=0)
+    points: list[tuple[float, float]] = Field(min_length=2)
+    color: str = "#ef4444"
+    stroke_width: float = Field(gt=0.2, le=80.0, default=3.0)
+    opacity: float = Field(ge=0.05, le=1.0, default=1.0)
+    is_highlight: bool = False
+
+
+class ShapeOp(BaseModel):
+    page_index: int = Field(ge=0)
+    shape: Literal["rect", "circle", "line", "arrow"]
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(ge=-1.0, le=1.0)
+    height: float = Field(ge=-1.0, le=1.0)
+    stroke_color: str = "#2563eb"
+    fill_color: str | None = None
+    stroke_width: float = Field(gt=0.2, le=50.0, default=2.5)
+    opacity: float = Field(ge=0.05, le=1.0, default=1.0)
+
+
+class ImageOp(BaseModel):
+    page_index: int = Field(ge=0)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+    data_url: str
+
+
+class RedactOp(BaseModel):
+    page_index: int = Field(ge=0)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+    fill_color: str = "#000000"
+
+
+class TextReplaceOp(BaseModel):
+    page_index: int = Field(ge=0)
+    orig_x: float = Field(ge=0.0, le=1.0)
+    orig_y: float = Field(ge=0.0, le=1.0)
+    orig_width: float = Field(gt=0.0, le=1.0)
+    orig_height: float = Field(gt=0.0, le=1.0)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+    new_text: str
+    runs: list[TextRun] = Field(default_factory=list)
+    font_size: float = Field(gt=1.0, le=200.0, default=12.0)
+    font_family: Literal["sans", "serif", "mono"] = "sans"
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str = "#111827"
+    bg_color: str = "#ffffff"
+
+
+class TextMarkupOp(BaseModel):
+    page_index: int = Field(ge=0)
+    kind: Literal["highlight", "underline", "strikeout", "squiggly"]
+    rects: list[CropBox] = Field(min_length=1)
+    color: str = "#ffd54f"
+    opacity: float = Field(ge=0.05, le=1.0, default=0.6)
+
+
+class CleanPageRequest(BaseModel):
+    page_index: int = Field(ge=0)
+    rotation_delta: int = 0
+    scale: float = Field(gt=0.1, le=8.0, default=1.35)
+    rects: list[CropBox] = Field(default_factory=list)
+
+
+class EditRequest(BaseModel):
+    page_order: list[int] | None = None
+    pages: list[PageOp] = Field(default_factory=list)
+    texts: list[TextOp] = Field(default_factory=list)
+    text_replacements: list[TextReplaceOp] = Field(default_factory=list)
+    text_markups: list[TextMarkupOp] = Field(default_factory=list)
+    draws: list[DrawOp] = Field(default_factory=list)
+    shapes: list[ShapeOp] = Field(default_factory=list)
+    images: list[ImageOp] = Field(default_factory=list)
+    redactions: list[RedactOp] = Field(default_factory=list)

@@ -1,0 +1,2360 @@
+import * as pdfjsLib from "/vendor/pdf.min.mjs";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
+
+const state = {
+  file: null,
+  pdfDoc: null,
+  zoom: 1.0,
+  tool: "select",
+  spacePanning: false,
+  color: "#2563eb",
+  size: 16,
+  pendingImageDataUrl: null,
+  pendingSignatureDataUrl: null,
+  pageOrder: [],
+  rotations: {},
+  deleted: new Set(),
+  crops: {},
+  textLinesByPage: {},
+  cleanBgPages: new Set(),
+  hoveredLineKey: null,
+  searchMatches: [], // { pageIndex, x, y, width, height }
+  activeSearchIdx: -1,
+  items: [], // text, textReplace, markup, draw, shape, image, redact
+  selectedId: null,
+  undoStack: [],
+  redoStack: [],
+};
+
+const pdfUpload = document.getElementById("pdf-upload");
+const imageUpload = document.getElementById("image-upload");
+const fileNameEl = document.getElementById("file-name");
+const backBtn = document.getElementById("back-btn");
+const sampleBtn = document.getElementById("sample-btn");
+const emptyStateEl = document.getElementById("empty-state");
+const viewportEl = document.getElementById("viewport");
+const pagesContainer = document.getElementById("pages-container");
+const thumbnailsList = document.getElementById("thumbnails-list");
+const sidebarEl = document.getElementById("sidebar");
+const sidebarToggleBtn = document.getElementById("sidebar-toggle-btn");
+const pageCountBadge = document.getElementById("page-count-badge");
+const pagePillBar = document.getElementById("page-pill-bar");
+const prevPageBtn = document.getElementById("prev-page-btn");
+const nextPageBtn = document.getElementById("next-page-btn");
+const pageJumpInput = document.getElementById("page-jump-input");
+const pageTotalLabel = document.getElementById("page-total-label");
+const toolsBar = document.getElementById("tools-bar");
+const headerActions = document.getElementById("header-actions");
+const editHeaderActions = document.getElementById("edit-header-actions");
+const editUndoBtn = document.getElementById("edit-undo-btn");
+const editRedoBtn = document.getElementById("edit-redo-btn");
+const editDeleteBtn = document.getElementById("edit-delete-btn");
+const editDoneBtn = document.getElementById("edit-done-btn");
+const textFormatDock = document.getElementById("text-format-dock");
+const formatSubrow = document.getElementById("format-subrow");
+const fmtColorInput = document.getElementById("fmt-color-input");
+const fmtBoldBtn = document.getElementById("fmt-bold-btn");
+const fmtItalicBtn = document.getElementById("fmt-italic-btn");
+const fmtUnderlineBtn = document.getElementById("fmt-underline-btn");
+const colorPicker = document.getElementById("color-picker");
+const sizeInput = document.getElementById("size-input");
+const undoBtn = document.getElementById("undo-btn");
+const redoBtn = document.getElementById("redo-btn");
+const deleteItemBtn = document.getElementById("delete-item-btn");
+const zoomOutBtn = document.getElementById("zoom-out-btn");
+const zoomInBtn = document.getElementById("zoom-in-btn");
+const zoomLabel = document.getElementById("zoom-label");
+const exportBtn = document.getElementById("export-btn");
+
+const searchToggleBtn = document.getElementById("search-toggle-btn");
+const searchBar = document.getElementById("search-bar");
+const searchInput = document.getElementById("search-input");
+const searchCount = document.getElementById("search-count");
+const searchPrevBtn = document.getElementById("search-prev-btn");
+const searchNextBtn = document.getElementById("search-next-btn");
+const searchCloseBtn = document.getElementById("search-close-btn");
+
+const textSelectionMenu = document.getElementById("text-selection-menu");
+const signatureModal = document.getElementById("signature-modal");
+const signaturePad = document.getElementById("signature-pad");
+const sigCloseBtn = document.getElementById("sig-close-btn");
+const sigClearBtn = document.getElementById("sig-clear-btn");
+const sigUseBtn = document.getElementById("sig-use-btn");
+const toastEl = document.getElementById("toast");
+
+let pendingSelectionData = null;
+
+function showToast(msg, ms = 2400) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => toastEl.classList.add("hidden"), ms);
+}
+
+function uid() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function pushHistory() {
+  state.undoStack.push(JSON.stringify(state.items));
+  state.redoStack = [];
+  syncHistoryButtons();
+}
+
+function syncHistoryButtons() {
+  undoBtn.disabled = state.undoStack.length === 0;
+  redoBtn.disabled = state.redoStack.length === 0;
+  if (deleteItemBtn) deleteItemBtn.disabled = !state.selectedId;
+}
+
+function showAnnotToolbar() {}
+function hideAnnotToolbar() {}
+
+function deleteSelectedItem() {
+  if (!state.selectedId) return;
+  const target = getSelectedItem();
+  pushHistory();
+  state.items = state.items.filter((it) => it.id !== state.selectedId);
+  state.selectedId = null;
+  syncHistoryButtons();
+  if (target?.kind === "textReplace") {
+    refreshCleanPageBackground(target.pageIndex);
+  }
+  redrawAllOverlays();
+}
+
+deleteItemBtn?.addEventListener("click", deleteSelectedItem);
+
+undoBtn.addEventListener("click", () => {
+  if (!state.undoStack.length) return;
+  state.redoStack.push(JSON.stringify(state.items));
+  state.items = JSON.parse(state.undoStack.pop());
+  state.selectedId = null;
+  hideAnnotToolbar();
+  syncHistoryButtons();
+  refreshAllDirtyPages();
+  redrawAllOverlays();
+});
+
+redoBtn.addEventListener("click", () => {
+  if (!state.redoStack.length) return;
+  state.undoStack.push(JSON.stringify(state.items));
+  state.items = JSON.parse(state.redoStack.pop());
+  state.selectedId = null;
+  hideAnnotToolbar();
+  syncHistoryButtons();
+  refreshAllDirtyPages();
+  redrawAllOverlays();
+});
+
+// Tool switching
+toolsBar.addEventListener("click", (e) => {
+  const btn = e.target.closest(".dock-btn");
+  if (!btn) return;
+  const tool = btn.dataset.toolName || btn.dataset.tool;
+
+  if (tool === "signature") {
+    openSignatureModal();
+    return;
+  }
+  if (tool === "image") {
+    imageUpload.click();
+    return;
+  }
+  setActiveTool(tool);
+  if (tool === "editText") {
+    showToast("Tap or drag any text on the PDF");
+  }
+});
+
+function setActiveTool(tool) {
+  state.tool = tool;
+  document.querySelectorAll(".dock-btn").forEach((b) => {
+    const t = b.dataset.toolName || b.dataset.tool;
+    b.classList.toggle("active", t === tool);
+  });
+  updateLayerInteractivity();
+  hideTextSelectionMenu();
+  if (tool !== "select") {
+    state.selectedId = null;
+    hideAnnotToolbar();
+  }
+  redrawAllOverlays();
+}
+
+function updateLayerInteractivity() {
+  const isPan = state.tool === "pan" || state.spacePanning;
+  viewportEl.classList.toggle("panning", isPan);
+  document.querySelectorAll(".text-layer").forEach((tl) => {
+    tl.classList.toggle("interactive", state.tool === "select" && !isPan);
+  });
+  document.querySelectorAll(".overlay-canvas").forEach((oc) => {
+    // Lock touch-action in editText/drawing modes so finger drag moves text instead of scrolling
+    const allowScroll = isPan || state.tool === "select";
+    oc.classList.toggle("allow-touch-scroll", allowScroll);
+  });
+}
+
+sidebarToggleBtn?.addEventListener("click", () => {
+  sidebarEl.classList.toggle("open");
+});
+
+viewportEl.addEventListener("pointerdown", () => {
+  if (sidebarEl.classList.contains("open")) {
+    sidebarEl.classList.remove("open");
+  }
+});
+
+colorPicker.addEventListener("input", (e) => {
+  state.color = e.target.value;
+});
+
+sizeInput.addEventListener("input", (e) => {
+  state.size = Math.max(1, Math.min(72, Number(e.target.value) || 16));
+});
+
+zoomInBtn.addEventListener("click", () => {
+  state.zoom = Math.min(2.5, +(state.zoom + 0.15).toFixed(2));
+  zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  renderPages();
+});
+
+zoomOutBtn.addEventListener("click", () => {
+  state.zoom = Math.max(0.4, +(state.zoom - 0.15).toFixed(2));
+  zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  renderPages();
+});
+
+function jumpToPageNumber(num) {
+  const pages = visiblePages();
+  if (!pages.length) return;
+  const clamped = Math.max(1, Math.min(pages.length, Number(num) || 1));
+  pageJumpInput.value = String(clamped);
+  const origIdx = pages[clamped - 1];
+  const target = document.querySelector(`.page-wrapper[data-page="${origIdx}"]`);
+  target?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+pageJumpInput.addEventListener("change", () => jumpToPageNumber(pageJumpInput.value));
+prevPageBtn?.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) - 1));
+nextPageBtn?.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) + 1));
+
+sampleBtn?.addEventListener("click", () => pdfUpload.click());
+
+backBtn?.addEventListener("click", () => {
+  if (activeEditorSession) {
+    activeEditorSession.cancel();
+    return;
+  }
+  if (!state.pdfDoc) return;
+  state.pdfDoc = null;
+  state.file = null;
+  pagesContainer.innerHTML = "";
+  thumbnailsList.innerHTML = "";
+  emptyStateEl.classList.remove("hidden");
+  pagePillBar?.classList.add("hidden");
+  backBtn.classList.add("hidden");
+  fileNameEl.textContent = "PDF Editor";
+  exportBtn.disabled = true;
+});
+
+// Pan (Hand tool or Space + drag)
+let panState = null;
+viewportEl.addEventListener("pointerdown", (e) => {
+  if (state.tool === "pan" || state.spacePanning) {
+    panState = {
+      x: e.clientX,
+      y: e.clientY,
+      sl: viewportEl.scrollLeft,
+      st: viewportEl.scrollTop,
+    };
+    e.preventDefault();
+  }
+});
+window.addEventListener("pointermove", (e) => {
+  if (!panState) return;
+  viewportEl.scrollLeft = panState.sl - (e.clientX - panState.x);
+  viewportEl.scrollTop = panState.st - (e.clientY - panState.y);
+});
+window.addEventListener("pointerup", () => {
+  panState = null;
+});
+
+// Image upload
+imageUpload.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    state.pendingImageDataUrl = reader.result;
+    setActiveTool("image");
+    showToast("Click on a page to place the image");
+  };
+  reader.readAsDataURL(file);
+  imageUpload.value = "";
+});
+
+// Smooth Signature Pad (quadratic bezier)
+const sigCtx = signaturePad.getContext("2d");
+let sigPoints = [];
+let sigDrawing = false;
+
+function openSignatureModal() {
+  signatureModal.classList.remove("hidden");
+}
+
+sigCloseBtn.addEventListener("click", () => signatureModal.classList.add("hidden"));
+sigClearBtn.addEventListener("click", () => {
+  sigCtx.clearRect(0, 0, signaturePad.width, signaturePad.height);
+});
+
+signaturePad.addEventListener("pointerdown", (e) => {
+  sigDrawing = true;
+  const rect = signaturePad.getBoundingClientRect();
+  sigPoints = [{ x: e.clientX - rect.left, y: e.clientY - rect.top }];
+});
+signaturePad.addEventListener("pointermove", (e) => {
+  if (!sigDrawing) return;
+  const rect = signaturePad.getBoundingClientRect();
+  sigPoints.push({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+  if (sigPoints.length < 3) return;
+  const p0 = sigPoints[sigPoints.length - 3];
+  const p1 = sigPoints[sigPoints.length - 2];
+  const p2 = sigPoints[sigPoints.length - 1];
+  const mid1x = (p0.x + p1.x) / 2;
+  const mid1y = (p0.y + p1.y) / 2;
+  const mid2x = (p1.x + p2.x) / 2;
+  const mid2y = (p1.y + p2.y) / 2;
+  sigCtx.lineWidth = 2.5;
+  sigCtx.lineCap = "round";
+  sigCtx.strokeStyle = "#111827";
+  sigCtx.beginPath();
+  sigCtx.moveTo(mid1x, mid1y);
+  sigCtx.quadraticCurveTo(p1.x, p1.y, mid2x, mid2y);
+  sigCtx.stroke();
+});
+window.addEventListener("pointerup", () => {
+  sigDrawing = false;
+  sigPoints = [];
+});
+
+sigUseBtn.addEventListener("click", () => {
+  state.pendingSignatureDataUrl = signaturePad.toDataURL("image/png");
+  signatureModal.classList.add("hidden");
+  setActiveTool("signature");
+  showToast("Click on a page to place your signature");
+});
+
+// Load PDF
+pdfUpload.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    await loadPdfFile(file);
+  } catch (err) {
+    console.error("Failed to open PDF:", err);
+    showToast(`Failed to open PDF: ${err?.message || err}`, 5000);
+  } finally {
+    pdfUpload.value = "";
+  }
+});
+
+async function fetchTextBlocks(file) {
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/pdf/text-blocks", { method: "POST", body: fd });
+    if (!res.ok) return;
+    const data = await res.json();
+    const map = {};
+    for (const p of data.pages || []) {
+      map[p.page_index] = p.lines || [];
+    }
+    state.textLinesByPage = map;
+    redrawAllOverlays();
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function loadPdfFile(file) {
+  state.file = file;
+  state.zoom = 1.0;
+  zoomLabel.textContent = "100%";
+  fileNameEl.textContent = file.name;
+  const buffer = await file.arrayBuffer();
+  state.pdfDoc = await pdfjsLib.getDocument({ data: buffer }).promise;
+  state.pageOrder = Array.from({ length: state.pdfDoc.numPages }, (_, i) => i);
+  state.rotations = {};
+  state.deleted = new Set();
+  state.crops = {};
+  state.textLinesByPage = {};
+  state.cleanBgPages = new Set();
+  state.searchMatches = [];
+  state.activeSearchIdx = -1;
+  state.items = [];
+  state.selectedId = null;
+  state.undoStack = [];
+  state.redoStack = [];
+  syncHistoryButtons();
+  hideAnnotToolbar();
+  hideTextSelectionMenu();
+
+  emptyStateEl.classList.add("hidden");
+  backBtn?.classList.remove("hidden");
+  pagePillBar?.classList.remove("hidden");
+  exportBtn.disabled = false;
+  pageJumpInput.disabled = false;
+
+  // Auto-fit zoom on phone/tablet screens so the PDF fits cleanly inside viewport
+  try {
+    const firstPage = await state.pdfDoc.getPage(1);
+    const baseVp = firstPage.getViewport({ scale: 1.35 });
+    const availW = Math.max(240, viewportEl.clientWidth - 24);
+    if (baseVp.width > availW) {
+      state.zoom = Math.max(0.35, +(availW / baseVp.width).toFixed(2));
+      zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+    }
+  } catch {
+    // Keep default zoom
+  }
+
+  fetchTextBlocks(file);
+  await renderThumbnails();
+  await renderPages();
+}
+
+function visiblePages() {
+  return state.pageOrder.filter((idx) => !state.deleted.has(idx));
+}
+
+async function renderThumbnails() {
+  thumbnailsList.innerHTML = "";
+  const pages = visiblePages();
+  pageCountBadge.textContent = String(pages.length);
+  pageTotalLabel.textContent = `/ ${pages.length}`;
+  pageJumpInput.max = String(pages.length);
+
+  for (let pos = 0; pos < pages.length; pos++) {
+    const origIdx = pages[pos];
+    const page = await state.pdfDoc.getPage(origIdx + 1);
+    const rot = (page.rotate + (state.rotations[origIdx] || 0)) % 360;
+    const viewport = page.getViewport({ scale: 0.24, rotation: rot });
+
+    const card = document.createElement("div");
+    card.className = "thumb-card";
+
+    const canvas = document.createElement("canvas");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    canvas.addEventListener("click", () => {
+      pageJumpInput.value = String(pos + 1);
+      const target = document.querySelector(`.page-wrapper[data-page="${origIdx}"]`);
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "thumb-actions";
+    actions.innerHTML = `<span>#${pos + 1}</span>`;
+
+    const btns = document.createElement("div");
+    btns.className = "thumb-btns";
+
+    const rotBtn = document.createElement("button");
+    rotBtn.textContent = "↻";
+    rotBtn.title = "Rotate 90°";
+    rotBtn.onclick = async () => {
+      state.rotations[origIdx] = ((state.rotations[origIdx] || 0) + 90) % 360;
+      await renderThumbnails();
+      await renderPages();
+    };
+
+    const upBtn = document.createElement("button");
+    upBtn.textContent = "↑";
+    upBtn.title = "Move Up";
+    upBtn.onclick = async () => {
+      if (pos === 0) return;
+      const a = state.pageOrder.indexOf(pages[pos]);
+      const b = state.pageOrder.indexOf(pages[pos - 1]);
+      [state.pageOrder[a], state.pageOrder[b]] = [state.pageOrder[b], state.pageOrder[a]];
+      await renderThumbnails();
+      await renderPages();
+    };
+
+    const downBtn = document.createElement("button");
+    downBtn.textContent = "↓";
+    downBtn.title = "Move Down";
+    downBtn.onclick = async () => {
+      if (pos === pages.length - 1) return;
+      const a = state.pageOrder.indexOf(pages[pos]);
+      const b = state.pageOrder.indexOf(pages[pos + 1]);
+      [state.pageOrder[a], state.pageOrder[b]] = [state.pageOrder[b], state.pageOrder[a]];
+      await renderThumbnails();
+      await renderPages();
+    };
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "del-page";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete Page";
+    delBtn.onclick = async () => {
+      if (visiblePages().length <= 1) {
+        showToast("Cannot delete the last remaining page");
+        return;
+      }
+      state.deleted.add(origIdx);
+      await renderThumbnails();
+      await renderPages();
+    };
+
+    btns.append(rotBtn, upBtn, downBtn, delBtn);
+    actions.append(btns);
+    card.append(canvas, actions);
+    thumbnailsList.append(card);
+  }
+}
+
+async function renderPages() {
+  if (!state.pdfDoc) return;
+  pagesContainer.innerHTML = "";
+  const pages = visiblePages();
+
+  for (const origIdx of pages) {
+    const page = await state.pdfDoc.getPage(origIdx + 1);
+    const rot = (page.rotate + (state.rotations[origIdx] || 0)) % 360;
+    const viewport = page.getViewport({ scale: 1.35 * state.zoom, rotation: rot });
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "page-wrapper";
+    wrapper.dataset.page = String(origIdx);
+    wrapper.style.width = `${viewport.width}px`;
+    wrapper.style.height = `${viewport.height}px`;
+
+    const pdfCanvas = document.createElement("canvas");
+    pdfCanvas.className = "pdf-canvas";
+    pdfCanvas.width = Math.floor(viewport.width * dpr);
+    pdfCanvas.height = Math.floor(viewport.height * dpr);
+    pdfCanvas.style.width = `${viewport.width}px`;
+    pdfCanvas.style.height = `${viewport.height}px`;
+
+    const overlayCanvas = document.createElement("canvas");
+    overlayCanvas.className = "overlay-canvas";
+    overlayCanvas.width = Math.floor(viewport.width * dpr);
+    overlayCanvas.height = Math.floor(viewport.height * dpr);
+    overlayCanvas.dataset.dpr = String(dpr);
+    overlayCanvas.dataset.logicalW = String(viewport.width);
+    overlayCanvas.dataset.logicalH = String(viewport.height);
+
+    const textLayerDiv = document.createElement("div");
+    textLayerDiv.className = "text-layer";
+    textLayerDiv.dataset.page = String(origIdx);
+
+    wrapper.append(pdfCanvas, overlayCanvas, textLayerDiv);
+    pagesContainer.append(wrapper);
+
+    await page.render({
+      canvasContext: pdfCanvas.getContext("2d"),
+      viewport,
+      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+    }).promise;
+    await renderSelectableTextLayer(page, viewport, textLayerDiv);
+    attachOverlayEvents(overlayCanvas, textLayerDiv, origIdx);
+    if (state.items.some((it) => it.kind === "textReplace" && it.pageIndex === origIdx)) {
+      refreshCleanPageBackground(origIdx);
+    }
+    drawOverlay(overlayCanvas, origIdx);
+  }
+  updateLayerInteractivity();
+}
+
+async function renderSelectableTextLayer(page, viewport, container) {
+  const textContent = await page.getTextContent();
+  container.innerHTML = "";
+  for (const item of textContent.items) {
+    if (!item.str) continue;
+    const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    const fontHeight = Math.hypot(tx[2], tx[3]);
+    const angle = Math.atan2(tx[1], tx[0]);
+    const span = document.createElement("span");
+    span.textContent = item.str;
+    span.style.left = `${tx[4]}px`;
+    span.style.top = `${tx[5] - fontHeight}px`;
+    span.style.fontSize = `${fontHeight}px`;
+    span.style.fontFamily = "sans-serif";
+    if (Math.abs(angle) > 0.01) {
+      span.style.transform = `rotate(${angle}rad)`;
+    }
+    container.appendChild(span);
+  }
+}
+
+// Text-Selection Floating Menu (Highlight, Underline, Strikeout, Redact, Copy)
+function hideTextSelectionMenu() {
+  textSelectionMenu.classList.add("hidden");
+  pendingSelectionData = null;
+}
+
+document.addEventListener("mouseup", (e) => {
+  if (state.tool !== "select" || state.spacePanning) return;
+  if (textSelectionMenu.contains(e.target)) return;
+
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+    hideTextSelectionMenu();
+    return;
+  }
+
+  const range = sel.getRangeAt(0);
+  const anchorNode = range.commonAncestorContainer;
+  const anchorEl = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
+  const textLayer = anchorEl?.closest(".text-layer");
+  if (!textLayer) {
+    hideTextSelectionMenu();
+    return;
+  }
+
+  const pageIdx = Number(textLayer.dataset.page);
+  const layerRect = textLayer.getBoundingClientRect();
+  const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1);
+  if (!clientRects.length) return;
+
+  const normRects = clientRects.map((r) => ({
+    x: Math.max(0, Math.min(1, (r.left - layerRect.left) / layerRect.width)),
+    y: Math.max(0, Math.min(1, (r.top - layerRect.top) / layerRect.height)),
+    width: Math.max(0.004, Math.min(1, r.width / layerRect.width)),
+    height: Math.max(0.008, Math.min(1, r.height / layerRect.height)),
+  }));
+
+  pendingSelectionData = { pageIndex: pageIdx, rects: normRects, text: sel.toString() };
+  const firstRect = clientRects[0];
+  textSelectionMenu.style.left = `${Math.max(12, Math.min(window.innerWidth - 320, firstRect.left))}px`;
+  textSelectionMenu.style.top = `${Math.max(54, firstRect.top - 44)}px`;
+  textSelectionMenu.classList.remove("hidden");
+});
+
+textSelectionMenu.addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn || !pendingSelectionData) return;
+  const action = btn.dataset.action;
+
+  if (action === "copy") {
+    navigator.clipboard?.writeText(pendingSelectionData.text);
+    showToast("Copied selected text");
+    window.getSelection()?.removeAllRanges();
+    hideTextSelectionMenu();
+    return;
+  }
+
+  if (action === "edit") {
+    const selData = pendingSelectionData;
+    const first = selData.rects[0];
+    const wrapper = document.querySelector(`.page-wrapper[data-page="${selData.pageIndex}"]`);
+    const canvas = wrapper?.querySelector(".overlay-canvas");
+    window.getSelection()?.removeAllRanges();
+    hideTextSelectionMenu();
+    if (!wrapper || !canvas) return;
+
+    const minX = Math.min(...selData.rects.map((r) => r.x));
+    const minY = Math.min(...selData.rects.map((r) => r.y));
+    const maxX = Math.max(...selData.rects.map((r) => r.x + r.width));
+    const maxY = Math.max(...selData.rects.map((r) => r.y + r.height));
+    const estFontSize = Math.max(10, Math.round((first.height * 600) * 0.72));
+
+    spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, "#111827", (val) => {
+      pushHistory();
+      const id = uid();
+      state.items.push({
+        id,
+        kind: "textReplace",
+        pageIndex: selData.pageIndex,
+        origX: minX,
+        origY: minY,
+        origWidth: maxX - minX,
+        origHeight: maxY - minY,
+        x: minX,
+        y: minY,
+        width: Math.max(maxX - minX, 0.35),
+        height: Math.max(maxY - minY, 0.05),
+        newText: val,
+        fontSize: estFontSize,
+        color: "#111827",
+      });
+      state.selectedId = id;
+      syncHistoryButtons();
+      refreshCleanPageBackground(selData.pageIndex);
+      drawOverlay(canvas, selData.pageIndex);
+    });
+    return;
+  }
+
+  pushHistory();
+  if (action === "redact") {
+    for (const r of pendingSelectionData.rects) {
+      state.items.push({
+        id: uid(),
+        kind: "redact",
+        pageIndex: pendingSelectionData.pageIndex,
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        fillColor: "#000000",
+      });
+    }
+    showToast("Redaction added (applied permanently on Export)");
+  } else {
+    const defaultColors = {
+      highlight: "#ffd54f",
+      underline: "#2563eb",
+      strikeout: "#ef4444",
+    };
+    state.items.push({
+      id: uid(),
+      kind: "markup",
+      markupKind: action,
+      pageIndex: pendingSelectionData.pageIndex,
+      rects: pendingSelectionData.rects,
+      color: defaultColors[action] || state.color,
+      opacity: action === "highlight" ? 0.45 : 1.0,
+    });
+  }
+
+  window.getSelection()?.removeAllRanges();
+  hideTextSelectionMenu();
+  redrawAllOverlays();
+});
+
+function getSelectedItem() {
+  return state.items.find((it) => it.id === state.selectedId) || null;
+}
+
+function fontFamilyCss(family) {
+  if (family === "serif") return "'Times New Roman', Georgia, serif";
+  if (family === "mono") return "'Courier New', Consolas, monospace";
+  return "Helvetica, Arial, sans-serif";
+}
+
+function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false) {
+  const pxFont = fontSize * 1.35 * state.zoom;
+  const style = `${italic ? "italic " : ""}${bold ? "bold " : ""}`;
+  return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family)}` };
+}
+
+function rgbCssToHex(rgb) {
+  if (!rgb) return "#111827";
+  if (rgb.startsWith("#")) return rgb;
+  const m = rgb.match(/\d+/g);
+  if (!m || m.length < 3) return "#111827";
+  return (
+    "#" +
+    m
+      .slice(0, 3)
+      .map((n) => Number(n).toString(16).padStart(2, "0"))
+      .join("")
+  );
+}
+
+function extractRunsFromEditor(editor, baseFmt) {
+  const runs = [];
+  const walk = (node, cur) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node.nodeValue) runs.push({ ...cur, text: node.nodeValue });
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.tagName === "BR") {
+      runs.push({ ...cur, text: "\n" });
+      return;
+    }
+    const st = node.style || {};
+    const ds = node.dataset || {};
+    const next = {
+      fontSize: ds.ptSize ? Number(ds.ptSize) : cur.fontSize,
+      fontFamily: ds.fontFamily || cur.fontFamily,
+      bold:
+        node.tagName === "B" ||
+        node.tagName === "STRONG" ||
+        st.fontWeight === "bold" ||
+        Number(st.fontWeight) >= 600
+          ? true
+          : st.fontWeight === "normal"
+            ? false
+            : cur.bold,
+      italic:
+        node.tagName === "I" ||
+        node.tagName === "EM" ||
+        st.fontStyle === "italic"
+          ? true
+          : st.fontStyle === "normal"
+            ? false
+            : cur.italic,
+      underline:
+        node.tagName === "U" ||
+        (st.textDecoration && st.textDecoration.includes("underline"))
+          ? true
+          : st.textDecoration === "none"
+            ? false
+            : cur.underline,
+      color: st.color ? rgbCssToHex(st.color) : cur.color,
+    };
+    const isBlock = node !== editor && (node.tagName === "DIV" || node.tagName === "P");
+    if (isBlock && runs.length > 0 && !runs[runs.length - 1].text.endsWith("\n")) {
+      runs.push({ ...cur, text: "\n" });
+    }
+    for (const child of node.childNodes) {
+      walk(child, next);
+    }
+  };
+  walk(editor, baseFmt);
+  // Merge adjacent runs with identical style
+  const merged = [];
+  for (const r of runs) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.color === r.color &&
+      prev.bold === r.bold &&
+      prev.italic === r.italic &&
+      prev.underline === r.underline &&
+      Math.abs(prev.fontSize - r.fontSize) < 0.2 &&
+      prev.fontFamily === r.fontFamily
+    ) {
+      prev.text += r.text;
+    } else {
+      merged.push({ ...r });
+    }
+  }
+  return merged;
+}
+
+let activeEditorSession = null;
+
+// Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
+function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color, onCommit, onDelete = null) {
+  if (activeEditorSession) activeEditorSession.cancel();
+  document.querySelectorAll(".inline-editor-wrap").forEach((el) => el.remove());
+
+  const styleOpts = typeof color === "object" ? { ...color } : { color };
+  const fmt = {
+    fontSize: Number(fontSize) || 14,
+    fontFamily: styleOpts.fontFamily || "sans",
+    bold: !!styleOpts.bold,
+    italic: !!styleOpts.italic,
+    underline: !!styleOpts.underline,
+    color: styleOpts.color || "#111827",
+  };
+  const initialRuns = Array.isArray(styleOpts.runs) && styleOpts.runs.length
+    ? styleOpts.runs.map((r) => ({
+        text: r.text || "",
+        fontSize: Number(r.font_size ?? r.fontSize ?? fmt.fontSize),
+        fontFamily: r.font_family ?? r.fontFamily ?? fmt.fontFamily,
+        bold: !!(r.bold ?? fmt.bold),
+        italic: !!(r.italic ?? fmt.italic),
+        underline: !!(r.underline ?? fmt.underline),
+        color: r.color || fmt.color,
+      }))
+    : [{ ...fmt, text: initialText || "" }];
+
+  const wrap = document.createElement("div");
+  wrap.className = "inline-editor-wrap";
+  wrap.style.left = `${Math.min(68, Math.max(1, normX * 100))}%`;
+  wrap.style.top = `${Math.min(78, Math.max(1, normY * 100))}%`;
+
+  const editor = document.createElement("div");
+  editor.className = "inline-page-textarea";
+  editor.contentEditable = "true";
+  editor.spellcheck = false;
+
+  const basePx = fmt.fontSize * 1.35 * state.zoom;
+  editor.style.fontSize = `${window.innerWidth <= 900 ? Math.max(15, basePx) : basePx}px`;
+  editor.style.fontFamily = fontFamilyCss(fmt.fontFamily);
+  editor.style.color = fmt.color;
+
+  const hex = fmt.color.replace("#", "");
+  const r = parseInt(hex.slice(0, 2), 16) || 0;
+  const g = parseInt(hex.slice(2, 4), 16) || 0;
+  const b = parseInt(hex.slice(4, 6), 16) || 0;
+  const isLightText = (0.299 * r + 0.587 * g + 0.114 * b) > 170;
+  editor.style.background = isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
+
+  for (const run of initialRuns) {
+    const sp = document.createElement("span");
+    sp.textContent = run.text;
+    sp.dataset.ptSize = String(run.fontSize);
+    sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
+    sp.style.color = run.color;
+    sp.style.fontWeight = run.bold ? "bold" : "normal";
+    sp.style.fontStyle = run.italic ? "italic" : "normal";
+    sp.style.textDecoration = run.underline ? "underline" : "none";
+    const runPx = run.fontSize * 1.35 * state.zoom;
+    sp.style.fontSize = `${window.innerWidth <= 900 ? Math.max(15, runPx) : runPx}px`;
+    editor.appendChild(sp);
+  }
+
+  let savedRange = null;
+  let activeTab = "weight";
+  const saveSelection = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      savedRange = sel.getRangeAt(0).cloneRange();
+    }
+  };
+  document.addEventListener("selectionchange", saveSelection);
+
+  const applyStyleToSelection = (cssProp, cssVal, datasetUpdates = null) => {
+    const sel = window.getSelection();
+    if (savedRange && sel) {
+      sel.removeAllRanges();
+      sel.addRange(savedRange);
+    }
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      const span = document.createElement("span");
+      span.style[cssProp] = cssVal;
+      if (datasetUpdates) Object.assign(span.dataset, datasetUpdates);
+      span.appendChild(range.extractContents());
+      range.insertNode(span);
+      sel.removeAllRanges();
+      const newRange = document.createRange();
+      newRange.selectNodeContents(span);
+      sel.addRange(newRange);
+      savedRange = newRange.cloneRange();
+    } else {
+      editor.querySelectorAll("span").forEach((sp) => {
+        sp.style[cssProp] = cssVal;
+        if (datasetUpdates) Object.assign(sp.dataset, datasetUpdates);
+      });
+      editor.style[cssProp] = cssVal;
+    }
+  };
+
+  const renderFormatSubrow = () => {
+    formatSubrow.innerHTML = "";
+    if (activeTab === "weight") {
+      const weights = [
+        { label: "w400", bold: false },
+        { label: "w600", bold: true },
+        { label: "w700", bold: true },
+        { label: "w800", bold: true },
+      ];
+      weights.forEach((w) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-pill";
+        btn.textContent = w.label;
+        btn.classList.toggle("active", w.label === (fmt.bold ? "w700" : "w400"));
+        btn.addEventListener("pointerdown", (e) => e.preventDefault());
+        btn.addEventListener("click", () => {
+          fmt.bold = w.bold;
+          fmtBoldBtn.classList.toggle("active", fmt.bold);
+          applyStyleToSelection("fontWeight", fmt.bold ? "bold" : "normal");
+          renderFormatSubrow();
+        });
+        formatSubrow.appendChild(btn);
+      });
+      ["sans", "serif", "mono"].forEach((fam) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-pill";
+        btn.textContent = fam === "sans" ? "Sans" : fam === "serif" ? "Serif" : "Mono";
+        btn.classList.toggle("active", fmt.fontFamily === fam);
+        btn.addEventListener("pointerdown", (e) => e.preventDefault());
+        btn.addEventListener("click", () => {
+          fmt.fontFamily = fam;
+          applyStyleToSelection("fontFamily", fontFamilyCss(fam), { fontFamily: fam });
+          renderFormatSubrow();
+        });
+        formatSubrow.appendChild(btn);
+      });
+    } else if (activeTab === "size") {
+      [10, 12, 14, 16, 18, 19, 20, 21, 22, 23, 24, 28, 32, 36].forEach((sz) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-pill";
+        btn.textContent = String(sz);
+        btn.classList.toggle("active", Math.round(fmt.fontSize) === sz);
+        btn.addEventListener("pointerdown", (e) => e.preventDefault());
+        btn.addEventListener("click", () => {
+          fmt.fontSize = sz;
+          const visPx = sz * 1.35 * state.zoom;
+          applyStyleToSelection("fontSize", `${window.innerWidth <= 900 ? Math.max(15, visPx) : visPx}px`, {
+            ptSize: String(sz),
+          });
+          renderFormatSubrow();
+        });
+        formatSubrow.appendChild(btn);
+      });
+    } else if (activeTab === "color") {
+      ["#111827", "#e5322d", "#2563eb", "#16a34a", "#7c3aed", "#d97706", "#ffffff"].forEach((col) => {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        sw.className = "sub-swatch";
+        sw.style.background = col;
+        sw.classList.toggle("active", fmt.color.toLowerCase() === col.toLowerCase());
+        sw.addEventListener("pointerdown", (e) => e.preventDefault());
+        sw.addEventListener("click", () => {
+          fmt.color = col;
+          fmtColorInput.value = col;
+          applyStyleToSelection("color", col);
+          renderFormatSubrow();
+        });
+        formatSubrow.appendChild(sw);
+      });
+    }
+  };
+
+  // Switch top & bottom bars into Edit Formatting Mode
+  headerActions.classList.add("hidden");
+  editHeaderActions.classList.remove("hidden");
+  editDeleteBtn.classList.toggle("hidden", !onDelete);
+  toolsBar.classList.add("hidden");
+  pagePillBar?.classList.add("hidden");
+  textFormatDock.classList.remove("hidden");
+
+  fmtColorInput.value = fmt.color;
+  fmtBoldBtn.classList.toggle("active", fmt.bold);
+  fmtItalicBtn.classList.toggle("active", fmt.italic);
+  fmtUnderlineBtn.classList.toggle("active", fmt.underline);
+  textFormatDock.querySelectorAll(".fmt-circle").forEach((c) => {
+    c.classList.toggle("active", c.dataset.tab === activeTab);
+  });
+  renderFormatSubrow();
+
+  const onTabClick = (e) => {
+    const c = e.target.closest(".fmt-circle");
+    if (!c) return;
+    activeTab = c.dataset.tab;
+    textFormatDock.querySelectorAll(".fmt-circle").forEach((b) => b.classList.toggle("active", b === c));
+    renderFormatSubrow();
+  };
+  const onBold = () => {
+    fmt.bold = !fmt.bold;
+    fmtBoldBtn.classList.toggle("active", fmt.bold);
+    applyStyleToSelection("fontWeight", fmt.bold ? "bold" : "normal");
+  };
+  const onItalic = () => {
+    fmt.italic = !fmt.italic;
+    fmtItalicBtn.classList.toggle("active", fmt.italic);
+    applyStyleToSelection("fontStyle", fmt.italic ? "italic" : "normal");
+  };
+  const onUnderline = () => {
+    fmt.underline = !fmt.underline;
+    fmtUnderlineBtn.classList.toggle("active", fmt.underline);
+    applyStyleToSelection("textDecoration", fmt.underline ? "underline" : "none");
+  };
+  const onColorInput = () => {
+    fmt.color = fmtColorInput.value;
+    applyStyleToSelection("color", fmt.color);
+  };
+  const preventFocusLoss = (e) => e.preventDefault();
+
+  textFormatDock.addEventListener("click", onTabClick);
+  fmtBoldBtn.addEventListener("pointerdown", preventFocusLoss);
+  fmtItalicBtn.addEventListener("pointerdown", preventFocusLoss);
+  fmtUnderlineBtn.addEventListener("pointerdown", preventFocusLoss);
+  fmtBoldBtn.addEventListener("click", onBold);
+  fmtItalicBtn.addEventListener("click", onItalic);
+  fmtUnderlineBtn.addEventListener("click", onUnderline);
+  fmtColorInput.addEventListener("input", onColorInput);
+
+  wrap.appendChild(editor);
+  wrapper.appendChild(wrap);
+  wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
+  wrap.addEventListener("pointerup", (e) => e.stopPropagation());
+  wrap.addEventListener("click", (e) => e.stopPropagation());
+
+  let done = false;
+  const cleanup = () => {
+    document.removeEventListener("selectionchange", saveSelection);
+    textFormatDock.removeEventListener("click", onTabClick);
+    fmtBoldBtn.removeEventListener("pointerdown", preventFocusLoss);
+    fmtItalicBtn.removeEventListener("pointerdown", preventFocusLoss);
+    fmtUnderlineBtn.removeEventListener("pointerdown", preventFocusLoss);
+    fmtBoldBtn.removeEventListener("click", onBold);
+    fmtItalicBtn.removeEventListener("click", onItalic);
+    fmtUnderlineBtn.removeEventListener("click", onUnderline);
+    fmtColorInput.removeEventListener("input", onColorInput);
+    editDoneBtn.onclick = null;
+    editDeleteBtn.onclick = null;
+    editUndoBtn.onclick = null;
+    editRedoBtn.onclick = null;
+
+    editHeaderActions.classList.add("hidden");
+    headerActions.classList.remove("hidden");
+    textFormatDock.classList.add("hidden");
+    toolsBar.classList.remove("hidden");
+    if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
+    activeEditorSession = null;
+  };
+
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    const runs = extractRunsFromEditor(editor, fmt);
+    const plain = runs.map((rn) => rn.text).join("");
+    wrap.remove();
+    cleanup();
+    if (commit) onCommit(plain, { ...fmt, runs });
+  };
+
+  activeEditorSession = { commit: () => finish(true), cancel: () => finish(false) };
+
+  editDoneBtn.onclick = () => finish(true);
+  editDeleteBtn.onclick = () => {
+    done = true;
+    wrap.remove();
+    cleanup();
+    if (onDelete) onDelete();
+  };
+  editUndoBtn.onclick = () => document.execCommand("undo");
+  editRedoBtn.onclick = () => document.execCommand("redo");
+
+  editor.focus();
+  editor.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finish(false);
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      finish(true);
+    }
+  });
+}
+
+async function refreshCleanPageBackground(pageIdx) {
+  if (!state.file) return;
+  const wrapper = document.querySelector(`.page-wrapper[data-page="${pageIdx}"]`);
+  const pdfCanvas = wrapper?.querySelector(".pdf-canvas");
+  if (!pdfCanvas) return;
+
+  const rects = state.items
+    .filter((it) => it.kind === "textReplace" && it.pageIndex === pageIdx)
+    .map((it) => ({
+      x: it.origX,
+      y: it.origY,
+      width: it.origWidth,
+      height: it.origHeight,
+    }));
+
+  try {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const fd = new FormData();
+    fd.append("file", state.file);
+    fd.append(
+      "payload",
+      JSON.stringify({
+        page_index: pageIdx,
+        rotation_delta: state.rotations[pageIdx] || 0,
+        scale: 1.35 * state.zoom * dpr,
+        rects,
+      }),
+    );
+    const res = await fetch("/api/pdf/render-clean-page", { method: "POST", body: fd });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const ctx = pdfCanvas.getContext("2d");
+      ctx.clearRect(0, 0, pdfCanvas.width, pdfCanvas.height);
+      ctx.drawImage(img, 0, 0, pdfCanvas.width, pdfCanvas.height);
+      URL.revokeObjectURL(url);
+      if (rects.length > 0) state.cleanBgPages.add(pageIdx);
+      else state.cleanBgPages.delete(pageIdx);
+      const overlay = wrapper.querySelector(".overlay-canvas");
+      if (overlay) drawOverlay(overlay, pageIdx);
+    };
+    img.src = url;
+  } catch {
+    // Non-fatal
+  }
+}
+
+function refreshAllDirtyPages() {
+  for (const pageIdx of visiblePages()) {
+    const hasReplace = state.items.some((it) => it.kind === "textReplace" && it.pageIndex === pageIdx);
+    if (hasReplace || state.cleanBgPages.has(pageIdx)) {
+      refreshCleanPageBackground(pageIdx);
+    }
+  }
+}
+
+function redrawAllOverlays() {
+  document.querySelectorAll(".overlay-canvas").forEach((canvas) => {
+    const pageIdx = Number(canvas.parentElement.dataset.page);
+    drawOverlay(canvas, pageIdx);
+  });
+}
+
+function drawSmoothStroke(ctx, points, w, h) {
+  if (points.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(points[0][0] * w, points[0][1] * h);
+  if (points.length === 2) {
+    ctx.lineTo(points[1][0] * w, points[1][1] * h);
+  } else {
+    for (let i = 1; i < points.length - 1; i++) {
+      const mx = ((points[i][0] + points[i + 1][0]) / 2) * w;
+      const my = ((points[i][1] + points[i + 1][1]) / 2) * h;
+      ctx.quadraticCurveTo(points[i][0] * w, points[i][1] * h, mx, my);
+    }
+    const last = points[points.length - 1];
+    ctx.lineTo(last[0] * w, last[1] * h);
+  }
+  ctx.stroke();
+}
+
+function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
+  const list = Array.isArray(runs) && runs.length
+    ? runs
+    : [{
+        text: fallback.text || "",
+        fontSize: fallback.fontSize || 12,
+        fontFamily: fallback.fontFamily || "sans",
+        bold: !!fallback.bold,
+        italic: !!fallback.italic,
+        underline: !!fallback.underline,
+        color: fallback.color || "#111827",
+      }];
+
+  const tokens = [];
+  for (const r of list) {
+    const parts = (r.text || "").split(/(\n|\s+)/);
+    for (const p of parts) {
+      if (p) tokens.push({ ...r, text: p });
+    }
+  }
+
+  let curX = startX;
+  let curY = startY;
+  let lineMaxPx = (fallback.fontSize || 12) * 1.35 * state.zoom;
+  ctx.textBaseline = "top";
+
+  for (const tok of tokens) {
+    if (tok.text === "\n") {
+      curX = startX;
+      curY += lineMaxPx * 1.25;
+      continue;
+    }
+    const { pxFont, css } = buildCanvasFont(tok.fontSize, tok.fontFamily, tok.bold, tok.italic);
+    ctx.font = css;
+    const tw = ctx.measureText(tok.text).width;
+    if (maxWidthPx && curX > startX && curX - startX + tw > maxWidthPx && tok.text.trim()) {
+      curX = startX;
+      curY += lineMaxPx * 1.25;
+      lineMaxPx = pxFont;
+    } else {
+      lineMaxPx = Math.max(lineMaxPx, pxFont);
+    }
+    if (curX === startX && !tok.text.trim()) continue;
+    ctx.fillStyle = tok.color || "#111827";
+    ctx.fillText(tok.text, curX, curY);
+    if (tok.underline && tok.text.trim()) {
+      ctx.fillRect(curX, curY + pxFont * 1.02, tw, Math.max(1, pxFont * 0.07));
+    }
+    curX += tw;
+  }
+}
+
+function drawOverlay(canvas, pageIdx, previewItem = null) {
+  const ctx = canvas.getContext("2d");
+  const dpr = Number(canvas.dataset.dpr || 1);
+  const w = Number(canvas.dataset.logicalW || canvas.width);
+  const h = Number(canvas.dataset.logicalH || canvas.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  // Search match highlights
+  state.searchMatches.forEach((m, idx) => {
+    if (m.pageIndex !== pageIdx) return;
+    ctx.save();
+    ctx.fillStyle = idx === state.activeSearchIdx ? "rgba(249, 115, 22, 0.45)" : "rgba(250, 204, 21, 0.35)";
+    ctx.fillRect(m.x * w, m.y * h, m.width * w, m.height * h);
+    ctx.restore();
+  });
+
+  // Highlight only the currently hovered untouched text line in editText mode
+  if (state.tool === "editText") {
+    const lines = state.textLinesByPage[pageIdx] || [];
+    lines.forEach((ln, idx) => {
+      if (findReplacedItemForLine(pageIdx, ln)) return;
+      const key = `${pageIdx}:${idx}`;
+      if (state.hoveredLineKey !== key) return;
+      ctx.save();
+      ctx.strokeStyle = "#3b82f6";
+      ctx.fillStyle = "rgba(59, 130, 246, 0.14)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 2]);
+      ctx.fillRect(ln.x * w, ln.y * h, ln.width * w, ln.height * h);
+      ctx.strokeRect(ln.x * w, ln.y * h, ln.width * w, ln.height * h);
+      ctx.restore();
+    });
+  }
+
+  const crop = state.crops[pageIdx];
+  if (crop) {
+    ctx.save();
+    ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
+    ctx.fillRect(0, 0, w, h);
+    ctx.clearRect(crop.x * w, crop.y * h, crop.width * w, crop.height * h);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(crop.x * w, crop.y * h, crop.width * w, crop.height * h);
+    ctx.restore();
+  }
+
+  const pageItems = state.items.filter((it) => it.pageIndex === pageIdx);
+  if (previewItem) pageItems.push(previewItem);
+
+  for (const item of pageItems) {
+    ctx.save();
+    ctx.globalAlpha = item.opacity ?? 1.0;
+
+    if (item.kind === "markup") {
+      for (const r of item.rects) {
+        if (item.markupKind === "highlight") {
+          ctx.fillStyle = item.color;
+          ctx.fillRect(r.x * w, r.y * h, r.width * w, r.height * h);
+        } else if (item.markupKind === "underline") {
+          ctx.strokeStyle = item.color;
+          ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
+          ctx.beginPath();
+          ctx.moveTo(r.x * w, (r.y + r.height) * h);
+          ctx.lineTo((r.x + r.width) * w, (r.y + r.height) * h);
+          ctx.stroke();
+        } else if (item.markupKind === "strikeout") {
+          ctx.strokeStyle = item.color;
+          ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
+          ctx.beginPath();
+          ctx.moveTo(r.x * w, (r.y + r.height / 2) * h);
+          ctx.lineTo((r.x + r.width) * w, (r.y + r.height / 2) * h);
+          ctx.stroke();
+        }
+      }
+    } else if (item.kind === "textReplace") {
+      ctx.globalAlpha = 1.0;
+      if (item.newText.trim() || (item.runs && item.runs.length)) {
+        drawRichRuns(ctx, item.runs, item.x * w, item.y * h, (item.width || item.origWidth) * w, {
+          text: item.newText,
+          fontSize: item.fontSize,
+          fontFamily: item.fontFamily,
+          bold: item.bold,
+          italic: item.italic,
+          underline: item.underline,
+          color: item.color,
+        });
+      }
+    } else if (item.kind === "draw") {
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = item.strokeWidth * state.zoom;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = item.isHighlight ? Math.min(0.4, item.opacity ?? 0.35) : (item.opacity ?? 1.0);
+      drawSmoothStroke(ctx, item.points, w, h);
+    } else if (item.kind === "shape") {
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = item.strokeWidth * state.zoom;
+      const x0 = item.x * w;
+      const y0 = item.y * h;
+      const x1 = (item.x + item.width) * w;
+      const y1 = (item.y + item.height) * h;
+      if (item.shape === "rect") {
+        ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      } else if (item.shape === "circle") {
+        ctx.beginPath();
+        ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (item.shape === "arrow") {
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        const angle = Math.atan2(y1 - y0, x1 - x0);
+        const head = Math.max(12, item.strokeWidth * 4);
+        ctx.lineTo(x1 + head * Math.cos(angle + Math.PI * 0.82), y1 + head * Math.sin(angle + Math.PI * 0.82));
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x1 + head * Math.cos(angle - Math.PI * 0.82), y1 + head * Math.sin(angle - Math.PI * 0.82));
+        ctx.stroke();
+      }
+    } else if (item.kind === "redact") {
+      ctx.fillStyle = item.fillColor === "#ffffff" ? "#ffffff" : "rgba(0, 0, 0, 0.88)";
+      ctx.fillRect(item.x * w, item.y * h, item.width * w, item.height * h);
+      ctx.strokeStyle = item.fillColor === "#ffffff" ? "#94a3b8" : "#ef4444";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
+    } else if (item.kind === "text") {
+      drawRichRuns(ctx, item.runs, item.x * w, item.y * h, null, {
+        text: item.text,
+        fontSize: item.fontSize,
+        fontFamily: item.fontFamily,
+        bold: item.bold,
+        italic: item.italic,
+        underline: item.underline,
+        color: item.color,
+      });
+    } else if (item.kind === "image") {
+      if (!item._img) {
+        const img = new Image();
+        img.onload = () => drawOverlay(canvas, pageIdx);
+        img.src = item.dataUrl;
+        item._img = img;
+      }
+      if (item._img.complete) {
+        ctx.drawImage(item._img, item.x * w, item.y * h, item.width * w, item.height * h);
+      }
+    }
+
+    if (item.id && item.id === state.selectedId) {
+      ctx.globalAlpha = 1.0;
+      const box = getItemBounds(item);
+      if (box) {
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(box.x * w - 4, box.y * h - 4, box.w * w + 8, box.h * h + 8);
+        if (item.kind !== "draw" && item.kind !== "markup") {
+          ctx.setLineDash([]);
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillRect((box.x + box.w) * w - 1, (box.y + box.h) * h - 1, 9, 9);
+        }
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function wrapCanvasText(ctx, text, maxWidthPx) {
+  const out = [];
+  for (const para of (text || "").split("\n")) {
+    if (!maxWidthPx || maxWidthPx <= 0) {
+      out.push(para);
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let line = "";
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidthPx && line) {
+        out.push(line);
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function isMultiLineBlock(origHeight, fontSize, canvas) {
+  const h = Number(canvas.dataset.logicalH || canvas.height);
+  const oneLinePx = fontSize * 1.35 * state.zoom * 1.75;
+  return origHeight * h > oneLinePx;
+}
+
+function measureTextBoxNorm(canvas, text, fontSize, maxNormWidth = null, fontFamily = "sans", bold = false, italic = false) {
+  const ctx = canvas.getContext("2d");
+  const w = Number(canvas.dataset.logicalW || canvas.width);
+  const h = Number(canvas.dataset.logicalH || canvas.height);
+  const { pxFont, css } = buildCanvasFont(fontSize, fontFamily, bold, italic);
+  ctx.save();
+  ctx.font = css;
+  const maxPxW = maxNormWidth ? maxNormWidth * w : null;
+  const lines = wrapCanvasText(ctx, text || " ", maxPxW);
+  const measuredMaxW = Math.max(24, ...lines.map((l) => ctx.measureText(l || " ").width));
+  ctx.restore();
+  const totalPxH = Math.max(pxFont * 1.15, lines.length * pxFont * 1.25);
+  return {
+    width: Math.min(0.95, (maxPxW ? Math.max(maxPxW, measuredMaxW * 0.9) : measuredMaxW) / w),
+    height: Math.min(0.95, totalPxH / h),
+  };
+}
+
+function getItemBounds(item) {
+  if (item.kind === "draw") {
+    const xs = item.points.map((p) => p[0]);
+    const ys = item.points.map((p) => p[1]);
+    return {
+      x: Math.min(...xs),
+      y: Math.min(...ys),
+      w: Math.max(...xs) - Math.min(...xs),
+      h: Math.max(...ys) - Math.min(...ys),
+    };
+  }
+  if (item.kind === "markup") {
+    const xs = item.rects.flatMap((r) => [r.x, r.x + r.width]);
+    const ys = item.rects.flatMap((r) => [r.y, r.y + r.height]);
+    return {
+      x: Math.min(...xs),
+      y: Math.min(...ys),
+      w: Math.max(...xs) - Math.min(...xs),
+      h: Math.max(...ys) - Math.min(...ys),
+    };
+  }
+  if (item.kind === "text") {
+    return { x: item.x, y: item.y, w: Math.max(0.03, item.width || 0.15), h: Math.max(0.012, item.height || 0.025) };
+  }
+  if (item.kind === "textReplace") {
+    return { x: item.x, y: item.y, w: Math.max(0.03, item.width), h: Math.max(0.01, item.height) };
+  }
+  return {
+    x: Math.min(item.x, item.x + item.width),
+    y: Math.min(item.y, item.y + item.height),
+    w: Math.abs(item.width),
+    h: Math.abs(item.height),
+  };
+}
+
+function hitTest(pageIdx, nx, ny) {
+  const candidates = state.items.filter((it) => it.pageIndex === pageIdx).reverse();
+  for (const item of candidates) {
+    const b = getItemBounds(item);
+    if (!b) continue;
+    const pad = item.kind === "text" || item.kind === "textReplace" ? 0.002 : 0.008;
+    if (nx >= b.x - pad && nx <= b.x + b.w + pad && ny >= b.y - pad && ny <= b.y + b.h + pad) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function hitResizeHandle(item, nx, ny) {
+  if (!item || item.kind === "draw" || item.kind === "markup") return false;
+  const b = getItemBounds(item);
+  return Math.abs(nx - (b.x + b.w)) < 0.025 && Math.abs(ny - (b.y + b.h)) < 0.025;
+}
+
+function findExistingTextLine(pageIdx, nx, ny, touchPad = 0) {
+  const lines = state.textLinesByPage[pageIdx] || [];
+  let best = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (findReplacedItemForLine(pageIdx, ln)) continue;
+    if (
+      nx >= ln.x - touchPad &&
+      nx <= ln.x + ln.width + touchPad &&
+      ny >= ln.y - touchPad &&
+      ny <= ln.y + ln.height + touchPad
+    ) {
+      const cy = ln.y + ln.height / 2;
+      const dist = Math.abs(ny - cy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { line: ln, index: i };
+      }
+    }
+  }
+  return best;
+}
+
+function findReplacedItemForLine(pageIdx, ln) {
+  return state.items.find(
+    (it) =>
+      it.kind === "textReplace" &&
+      it.pageIndex === pageIdx &&
+      Math.abs(it.origX - ln.x) < 0.002 &&
+      Math.abs(it.origY - ln.y) < 0.002,
+  );
+}
+
+function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
+  let activeDraft = null;
+  let dragTarget = null;
+  let dragMode = null;
+  let dragStart = null;
+  let pendingEditLine = null;
+  let suppressNextClick = false;
+  const wrapper = canvas.parentElement;
+
+  const normCoords = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  // In 'select' mode, textLayer sits on top for text selection, so listen on wrapper too
+  wrapper.addEventListener("dblclick", (e) => {
+    if (state.tool !== "select") return;
+    const { nx, ny } = normCoords(e);
+    const hit = hitTest(pageIdx, nx, ny);
+    if (hit && hit.kind === "text") {
+      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.text, hit.fontSize, hit.color, (val) => {
+        if (val !== hit.text) {
+          pushHistory();
+          const measured = measureTextBoxNorm(canvas, val, hit.fontSize);
+          hit.text = val;
+          hit.width = measured.width;
+          hit.height = measured.height;
+          drawOverlay(canvas, pageIdx);
+        }
+      });
+    } else if (hit && hit.kind === "textReplace") {
+      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.newText, hit.fontSize, hit.color, (val) => {
+        if (val !== hit.newText) {
+          pushHistory();
+          const wrapW = isMultiLineBlock(hit.origHeight, hit.fontSize, canvas) ? hit.origWidth : null;
+          const measured = measureTextBoxNorm(canvas, val, hit.fontSize, wrapW);
+          hit.newText = val;
+          hit.width = wrapW ? Math.max(hit.origWidth, measured.width) : measured.width;
+          hit.height = measured.height;
+          drawOverlay(canvas, pageIdx);
+        }
+      });
+    } else {
+      const touchPad = e.pointerType === "touch" ? 0.015 : 0.002;
+      const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
+      if (found) {
+        const ln = found.line;
+        spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, ln.color || "#111827", (val) => {
+          pushHistory();
+          const id = uid();
+          const wrapW = isMultiLineBlock(ln.height, ln.font_size || 12, canvas) ? ln.width : null;
+          const measured = measureTextBoxNorm(canvas, val, ln.font_size || 12, wrapW);
+          state.items.push({
+            id,
+            kind: "textReplace",
+            pageIndex: pageIdx,
+            origX: ln.x,
+            origY: ln.y,
+            origWidth: ln.width,
+            origHeight: ln.height,
+            x: ln.x,
+            y: ln.y,
+            width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+            height: measured.height,
+            newText: val,
+            fontSize: ln.font_size || 12,
+            color: ln.color || "#111827",
+          });
+          state.selectedId = id;
+          syncHistoryButtons();
+          refreshCleanPageBackground(pageIdx);
+          drawOverlay(canvas, pageIdx);
+        });
+      }
+    }
+  });
+
+  // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
+  textLayerDiv.addEventListener("pointerdown", (e) => {
+    if (state.tool !== "select" || state.spacePanning) return;
+    const { nx, ny } = normCoords(e);
+    const selectedItem = state.items.find((it) => it.id === state.selectedId && it.pageIndex === pageIdx);
+    const hit = hitTest(pageIdx, nx, ny);
+
+    if ((selectedItem && hitResizeHandle(selectedItem, nx, ny)) || hit) {
+      e.preventDefault();
+      if (selectedItem && hitResizeHandle(selectedItem, nx, ny)) {
+        dragTarget = selectedItem;
+        dragMode = "resize";
+      } else {
+        state.selectedId = hit.id;
+        dragTarget = hit;
+        dragMode = "move";
+        showAnnotToolbar(hit, canvas);
+      }
+      dragStart = { nx, ny };
+      pushHistory();
+      drawOverlay(canvas, pageIdx);
+    } else if (state.selectedId) {
+      state.selectedId = null;
+      hideAnnotToolbar();
+      drawOverlay(canvas, pageIdx);
+    }
+  });
+
+  // Use trusted 'click' event for tap-to-edit so iOS/iPadOS opens the virtual keyboard reliably
+  canvas.addEventListener("click", (e) => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    if (state.tool !== "editText") return;
+    const { nx, ny } = normCoords(e);
+    const hitReplaced = hitTest(pageIdx, nx, ny);
+    if (hitReplaced && hitReplaced.kind === "textReplace") {
+      state.selectedId = hitReplaced.id;
+      const styleObj = {
+        color: hitReplaced.color,
+        fontFamily: hitReplaced.fontFamily || "sans",
+        bold: !!hitReplaced.bold,
+        italic: !!hitReplaced.italic,
+        underline: !!hitReplaced.underline,
+        runs: hitReplaced.runs,
+      };
+      spawnInlineTextarea(
+        wrapper,
+        hitReplaced.x,
+        hitReplaced.y,
+        hitReplaced.newText,
+        hitReplaced.fontSize,
+        styleObj,
+        (val, fmt) => {
+          pushHistory();
+          const wrapW = isMultiLineBlock(hitReplaced.origHeight, fmt.fontSize, canvas) ? hitReplaced.origWidth : null;
+          const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
+          hitReplaced.newText = val;
+          hitReplaced.runs = fmt.runs || [];
+          hitReplaced.fontSize = fmt.fontSize;
+          hitReplaced.color = fmt.color;
+          hitReplaced.bold = fmt.bold;
+          hitReplaced.italic = fmt.italic;
+          hitReplaced.underline = fmt.underline;
+          hitReplaced.width = wrapW ? Math.max(hitReplaced.origWidth, measured.width) : measured.width;
+          hitReplaced.height = measured.height;
+          drawOverlay(canvas, pageIdx);
+        },
+        () => deleteSelectedItem(),
+      );
+      return;
+    }
+
+    const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.015 : 0.002;
+    const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
+    if (found) {
+      const ln = found.line;
+      const styleObj = {
+        color: ln.color || "#111827",
+        fontFamily: ln.font_family || "sans",
+        bold: !!ln.bold,
+        italic: !!ln.italic,
+        runs: ln.runs || [],
+      };
+      spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
+        pushHistory();
+        const id = uid();
+        const wrapW = isMultiLineBlock(ln.height, fmt.fontSize, canvas) ? ln.width : null;
+        const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
+        state.items.push({
+          id,
+          kind: "textReplace",
+          pageIndex: pageIdx,
+          origX: ln.x,
+          origY: ln.y,
+          origWidth: ln.width,
+          origHeight: ln.height,
+          x: ln.x,
+          y: ln.y,
+          width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+          height: measured.height,
+          newText: val,
+          runs: fmt.runs || [],
+          fontSize: fmt.fontSize,
+          fontFamily: fmt.fontFamily,
+          bold: fmt.bold,
+          italic: fmt.italic,
+          underline: fmt.underline,
+          color: fmt.color,
+        });
+        state.selectedId = id;
+        syncHistoryButtons();
+        refreshCleanPageBackground(pageIdx);
+        drawOverlay(canvas, pageIdx);
+      });
+    }
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (state.tool === "pan" || state.spacePanning) return;
+    const { nx, ny } = normCoords(e);
+
+    if (state.tool === "editText") {
+      // Do NOT preventDefault or setPointerCapture on initial touch so 'click' fires cleanly on iPad/phone
+      const hitReplaced = hitTest(pageIdx, nx, ny);
+      if (hitReplaced && hitReplaced.kind === "textReplace") {
+        state.selectedId = hitReplaced.id;
+        pendingEditLine = {
+          existingItem: hitReplaced,
+          startNx: nx,
+          startNy: ny,
+          moved: false,
+        };
+        dragTarget = hitReplaced;
+        dragMode = "move";
+        dragStart = { nx, ny };
+        pushHistory();
+        drawOverlay(canvas, pageIdx);
+        return;
+      }
+
+      const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.015 : 0.002;
+      const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
+      if (found) {
+        const ln = found.line;
+        const existing = findReplacedItemForLine(pageIdx, ln);
+        if (existing) {
+          state.selectedId = existing.id;
+          pendingEditLine = {
+            existingItem: existing,
+            startNx: nx,
+            startNy: ny,
+            moved: false,
+          };
+          dragTarget = existing;
+          dragMode = "move";
+          dragStart = { nx, ny };
+          pushHistory();
+          drawOverlay(canvas, pageIdx);
+          return;
+        }
+        pendingEditLine = {
+          line: ln,
+          startNx: nx,
+          startNy: ny,
+          moved: false,
+        };
+      }
+      return;
+    }
+
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+
+    if (state.tool === "text") {
+      e.preventDefault();
+      spawnInlineTextarea(wrapper, nx, ny, "", state.size, state.color, (val, fmt) => {
+        if (!val.trim()) return;
+        pushHistory();
+        const id = uid();
+        const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, null, fmt.fontFamily, fmt.bold, fmt.italic);
+        state.items.push({
+          id,
+          kind: "text",
+          pageIndex: pageIdx,
+          x: nx,
+          y: ny,
+          width: measured.width,
+          height: measured.height,
+          text: val,
+          runs: fmt.runs || [],
+          fontSize: fmt.fontSize,
+          fontFamily: fmt.fontFamily,
+          bold: fmt.bold,
+          italic: fmt.italic,
+          underline: fmt.underline,
+          color: fmt.color,
+          opacity: 1.0,
+        });
+        state.selectedId = id;
+        syncHistoryButtons();
+        drawOverlay(canvas, pageIdx);
+      });
+      return;
+    }
+
+    if (state.tool === "signature" || state.tool === "image") {
+      const dataUrl =
+        state.tool === "signature" ? state.pendingSignatureDataUrl : state.pendingImageDataUrl;
+      if (!dataUrl) {
+        showToast(state.tool === "signature" ? "Draw a signature first" : "Pick an image first");
+        return;
+      }
+      pushHistory();
+      const id = uid();
+      const item = {
+        id,
+        kind: "image",
+        pageIndex: pageIdx,
+        x: Math.max(0, nx - 0.1),
+        y: Math.max(0, ny - 0.05),
+        width: 0.22,
+        height: 0.1,
+        dataUrl,
+      };
+      state.items.push(item);
+      state.selectedId = id;
+      syncHistoryButtons();
+      setActiveTool("select");
+      drawOverlay(canvas, pageIdx);
+      showAnnotToolbar(item, canvas);
+      return;
+    }
+
+    if (state.tool === "draw" || state.tool === "highlight") {
+      activeDraft = {
+        id: uid(),
+        kind: "draw",
+        pageIndex: pageIdx,
+        points: [[nx, ny]],
+        color: state.color,
+        strokeWidth: state.tool === "highlight" ? Math.max(12, state.size) : Math.max(2, state.size / 4),
+        isHighlight: state.tool === "highlight",
+        opacity: state.tool === "highlight" ? 0.35 : 1.0,
+      };
+      return;
+    }
+
+    if (["rect", "circle", "arrow"].includes(state.tool)) {
+      activeDraft = {
+        id: uid(),
+        kind: "shape",
+        shape: state.tool,
+        pageIndex: pageIdx,
+        x: nx,
+        y: ny,
+        width: 0,
+        height: 0,
+        color: state.color,
+        strokeWidth: Math.max(2, state.size / 5),
+        opacity: 1.0,
+      };
+      return;
+    }
+
+    if (state.tool === "redact" || state.tool === "whiteout") {
+      activeDraft = {
+        id: uid(),
+        kind: "redact",
+        pageIndex: pageIdx,
+        x: nx,
+        y: ny,
+        width: 0,
+        height: 0,
+        fillColor: state.tool === "whiteout" ? "#ffffff" : "#000000",
+      };
+      return;
+    }
+
+    if (state.tool === "crop") {
+      activeDraft = { kind: "crop", x: nx, y: ny, width: 0, height: 0 };
+    }
+  });
+
+  wrapper.addEventListener("pointermove", (e) => {
+    const { nx, ny } = normCoords(e);
+
+    if (state.tool === "editText") {
+      if (pendingEditLine) {
+        const dist = Math.hypot(nx - pendingEditLine.startNx, ny - pendingEditLine.startNy);
+        if (!pendingEditLine.moved && dist > 0.006) {
+          pendingEditLine.moved = true;
+          try { canvas.setPointerCapture(e.pointerId); } catch {}
+          if (!pendingEditLine.existingItem && pendingEditLine.line) {
+            const ln = pendingEditLine.line;
+            pushHistory();
+            const id = uid();
+            const wrapW = isMultiLineBlock(ln.height, ln.font_size || 12, canvas) ? ln.width : null;
+            const measured = measureTextBoxNorm(canvas, ln.text, ln.font_size || 12, wrapW);
+            const newItem = {
+              id,
+              kind: "textReplace",
+              pageIndex: pageIdx,
+              origX: ln.x,
+              origY: ln.y,
+              origWidth: ln.width,
+              origHeight: ln.height,
+              x: ln.x,
+              y: ln.y,
+              width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+              height: Math.max(ln.height, measured.height),
+              newText: ln.text,
+              fontSize: ln.font_size || 12,
+              color: ln.color || "#111827",
+            };
+            state.items.push(newItem);
+            state.selectedId = id;
+            syncHistoryButtons();
+            refreshCleanPageBackground(pageIdx);
+            dragTarget = newItem;
+            dragMode = "move";
+            dragStart = { nx: pendingEditLine.startNx, ny: pendingEditLine.startNy };
+          }
+        }
+      }
+
+      if (dragTarget && dragStart) {
+        const dx = nx - dragStart.nx;
+        const dy = ny - dragStart.ny;
+        dragStart = { nx, ny };
+        dragTarget.x = Math.max(0, Math.min(0.98, dragTarget.x + dx));
+        dragTarget.y = Math.max(0, Math.min(0.98, dragTarget.y + dy));
+        canvas.style.cursor = "grabbing";
+        drawOverlay(canvas, pageIdx);
+        return;
+      }
+
+      const hitReplaced = hitTest(pageIdx, nx, ny);
+      const touchPad = e.pointerType === "touch" ? 0.015 : 0.002;
+      const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
+      const nextKey = found ? `${pageIdx}:${found.index}` : null;
+      canvas.style.cursor = (hitReplaced?.kind === "textReplace" || found) ? "grab" : "default";
+      if (nextKey !== state.hoveredLineKey) {
+        state.hoveredLineKey = nextKey;
+        drawOverlay(canvas, pageIdx);
+      }
+      return;
+    }
+
+    if (dragTarget && dragStart) {
+      const dx = nx - dragStart.nx;
+      const dy = ny - dragStart.ny;
+      dragStart = { nx, ny };
+      if (dragMode === "resize") {
+        dragTarget.width = Math.max(0.03, (dragTarget.width || 0.2) + dx);
+        dragTarget.height = Math.max(0.02, (dragTarget.height || 0.05) + dy);
+      } else if (dragTarget.kind === "draw") {
+        dragTarget.points = dragTarget.points.map(([px, py]) => [px + dx, py + dy]);
+      } else if (dragTarget.kind === "markup") {
+        dragTarget.rects = dragTarget.rects.map((r) => ({ ...r, x: r.x + dx, y: r.y + dy }));
+      } else {
+        dragTarget.x += dx;
+        dragTarget.y += dy;
+      }
+      drawOverlay(canvas, pageIdx);
+      showAnnotToolbar(dragTarget, canvas);
+      return;
+    }
+
+    if (!activeDraft) return;
+    if (activeDraft.kind === "draw") {
+      activeDraft.points.push([nx, ny]);
+    } else if (activeDraft.kind === "crop") {
+      activeDraft.width = nx - activeDraft.x;
+      activeDraft.height = ny - activeDraft.y;
+      state.crops[pageIdx] = normalizeRect(activeDraft);
+      drawOverlay(canvas, pageIdx);
+      return;
+    } else {
+      activeDraft.width = nx - activeDraft.x;
+      activeDraft.height = ny - activeDraft.y;
+    }
+    drawOverlay(canvas, pageIdx, activeDraft);
+  });
+
+  const finishPointer = () => {
+    if (pendingEditLine) {
+      const info = pendingEditLine;
+      pendingEditLine = null;
+      if (!info.moved) {
+        // Pop speculative history if existingItem; the 'click' handler opens the inline editor
+        if (info.existingItem && state.undoStack.length) {
+          state.undoStack.pop();
+          syncHistoryButtons();
+        }
+      } else if (dragTarget) {
+        suppressNextClick = true;
+        setTimeout(() => { suppressNextClick = false; }, 120);
+        showAnnotToolbar(dragTarget, canvas);
+      }
+      dragTarget = null;
+      dragMode = null;
+      dragStart = null;
+      return;
+    }
+
+    if (dragTarget) {
+      dragTarget = null;
+      dragMode = null;
+      dragStart = null;
+      return;
+    }
+    if (!activeDraft) return;
+
+    if (activeDraft.kind === "crop") {
+      const norm = normalizeRect(activeDraft);
+      if (norm.width > 0.05 && norm.height > 0.05) {
+        state.crops[pageIdx] = norm;
+        showToast("Crop region set for this page");
+      } else {
+        delete state.crops[pageIdx];
+      }
+      activeDraft = null;
+      drawOverlay(canvas, pageIdx);
+      return;
+    }
+
+    if (activeDraft.kind === "draw" && activeDraft.points.length < 2) {
+      activeDraft = null;
+      return;
+    }
+
+    if (activeDraft.kind === "redact") {
+      const norm = normalizeRect(activeDraft);
+      if (norm.width < 0.01 || norm.height < 0.01) {
+        activeDraft = null;
+        return;
+      }
+      Object.assign(activeDraft, norm);
+    }
+
+    pushHistory();
+    state.items.push(activeDraft);
+    state.selectedId = activeDraft.id;
+    syncHistoryButtons();
+    const created = activeDraft;
+    activeDraft = null;
+    drawOverlay(canvas, pageIdx);
+    if (state.tool !== "draw" && state.tool !== "highlight") {
+      showAnnotToolbar(created, canvas);
+    }
+  };
+
+  window.addEventListener("pointerup", finishPointer);
+  window.addEventListener("pointercancel", finishPointer);
+}
+
+function normalizeRect(r) {
+  return {
+    x: Math.min(r.x, r.x + r.width),
+    y: Math.min(r.y, r.y + r.height),
+    width: Math.abs(r.width),
+    height: Math.abs(r.height),
+  };
+}
+
+// Search (Ctrl+F)
+function runSearch(query) {
+  const q = query.trim().toLowerCase();
+  state.searchMatches = [];
+  state.activeSearchIdx = -1;
+  if (!q) {
+    searchCount.textContent = "0 matches";
+    redrawAllOverlays();
+    return;
+  }
+  for (const [pStr, lines] of Object.entries(state.textLinesByPage)) {
+    const pIdx = Number(pStr);
+    for (const ln of lines) {
+      if (ln.text.toLowerCase().includes(q)) {
+        state.searchMatches.push({
+          pageIndex: pIdx,
+          x: ln.x,
+          y: ln.y,
+          width: ln.width,
+          height: ln.height,
+        });
+      }
+    }
+  }
+  if (state.searchMatches.length > 0) {
+    state.activeSearchIdx = 0;
+    scrollToSearchMatch(0);
+  }
+  searchCount.textContent = `${state.searchMatches.length} matches`;
+  redrawAllOverlays();
+}
+
+function scrollToSearchMatch(idx) {
+  const m = state.searchMatches[idx];
+  if (!m) return;
+  const wrapper = document.querySelector(`.page-wrapper[data-page="${m.pageIndex}"]`);
+  wrapper?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+searchToggleBtn.addEventListener("click", () => {
+  searchBar.classList.toggle("hidden");
+  if (!searchBar.classList.contains("hidden")) searchInput.focus();
+});
+searchCloseBtn.addEventListener("click", () => {
+  searchBar.classList.add("hidden");
+  runSearch("");
+});
+searchInput.addEventListener("input", () => runSearch(searchInput.value));
+searchNextBtn.addEventListener("click", () => {
+  if (!state.searchMatches.length) return;
+  state.activeSearchIdx = (state.activeSearchIdx + 1) % state.searchMatches.length;
+  scrollToSearchMatch(state.activeSearchIdx);
+  redrawAllOverlays();
+});
+searchPrevBtn.addEventListener("click", () => {
+  if (!state.searchMatches.length) return;
+  state.activeSearchIdx = (state.activeSearchIdx - 1 + state.searchMatches.length) % state.searchMatches.length;
+  scrollToSearchMatch(state.activeSearchIdx);
+  redrawAllOverlays();
+});
+
+// Keyboard shortcuts
+window.addEventListener("keydown", (e) => {
+  const active = document.activeElement;
+  const isTyping =
+    ["INPUT", "TEXTAREA"].includes(active?.tagName) ||
+    Boolean(active?.isContentEditable);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    searchBar.classList.remove("hidden");
+    searchInput.focus();
+    return;
+  }
+  if (isTyping) return;
+
+  if (e.code === "Space" && !state.spacePanning) {
+    e.preventDefault();
+    state.spacePanning = true;
+    updateLayerInteractivity();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    undoBtn.click();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    redoBtn.click();
+  } else if (e.key === "Delete" && state.selectedId) {
+    deleteSelectedItem();
+  }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && state.spacePanning) {
+    state.spacePanning = false;
+    updateLayerInteractivity();
+  }
+});
+
+function serializeRun(r) {
+  return {
+    text: r.text || "",
+    font_size: Number(r.fontSize ?? r.font_size ?? 12),
+    font_family: r.fontFamily || r.font_family || "sans",
+    bold: !!r.bold,
+    italic: !!r.italic,
+    underline: !!r.underline,
+    color: r.color || "#111827",
+  };
+}
+
+// Export PDF
+exportBtn.addEventListener("click", async () => {
+  if (!state.file) return;
+  exportBtn.disabled = true;
+  exportBtn.textContent = "Exporting...";
+
+  try {
+    const pages = [];
+    for (let i = 0; i < state.pdfDoc.numPages; i++) {
+      const rot = state.rotations[i] || 0;
+      const del = state.deleted.has(i);
+      const crop = state.crops[i] || null;
+      if (rot !== 0 || del || crop) {
+        pages.push({ page_index: i, rotate_delta: rot, delete: del, crop });
+      }
+    }
+
+    const payload = {
+      page_order: state.pageOrder,
+      pages,
+      texts: state.items
+        .filter((it) => it.kind === "text")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          x: it.x,
+          y: it.y,
+          width: it.width,
+          height: it.height,
+          text: it.text,
+          runs: (it.runs || []).map(serializeRun),
+          font_size: it.fontSize,
+          font_family: it.fontFamily || "sans",
+          bold: !!it.bold,
+          italic: !!it.italic,
+          underline: !!it.underline,
+          color: it.color,
+          opacity: it.opacity ?? 1.0,
+        })),
+      text_replacements: state.items
+        .filter((it) => it.kind === "textReplace")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          orig_x: it.origX,
+          orig_y: it.origY,
+          orig_width: it.origWidth,
+          orig_height: it.origHeight,
+          x: it.x,
+          y: it.y,
+          width: it.width,
+          height: it.height,
+          new_text: it.newText,
+          runs: (it.runs || []).map(serializeRun),
+          font_size: it.fontSize,
+          font_family: it.fontFamily || "sans",
+          bold: !!it.bold,
+          italic: !!it.italic,
+          underline: !!it.underline,
+          color: it.color,
+        })),
+      text_markups: state.items
+        .filter((it) => it.kind === "markup")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          kind: it.markupKind,
+          rects: it.rects,
+          color: it.color,
+          opacity: it.opacity ?? 0.6,
+        })),
+      draws: state.items
+        .filter((it) => it.kind === "draw")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          points: it.points,
+          color: it.color,
+          stroke_width: it.strokeWidth,
+          opacity: it.opacity ?? 1.0,
+          is_highlight: it.isHighlight,
+        })),
+      shapes: state.items
+        .filter((it) => it.kind === "shape")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          shape: it.shape,
+          x: it.x,
+          y: it.y,
+          width: it.width,
+          height: it.height,
+          stroke_color: it.color,
+          stroke_width: it.strokeWidth,
+          opacity: it.opacity ?? 1.0,
+        })),
+      images: state.items
+        .filter((it) => it.kind === "image")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          x: it.x,
+          y: it.y,
+          width: it.width,
+          height: it.height,
+          data_url: it.dataUrl,
+        })),
+      redactions: state.items
+        .filter((it) => it.kind === "redact")
+        .map((it) => ({
+          page_index: it.pageIndex,
+          x: it.x,
+          y: it.y,
+          width: it.width,
+          height: it.height,
+          fill_color: it.fillColor || "#000000",
+        })),
+    };
+
+    const formData = new FormData();
+    formData.append("file", state.file);
+    formData.append("operations", JSON.stringify(payload));
+
+    const res = await fetch("/api/pdf/apply", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(errText || `HTTP ${res.status}`);
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = state.file.name.replace(/\.pdf$/i, "") + "_edited.pdf";
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Exported edited PDF!");
+  } catch (err) {
+    showToast(`Export failed: ${err.message}`, 4000);
+  } finally {
+    exportBtn.disabled = false;
+    exportBtn.textContent = "Export PDF";
+  }
+});
