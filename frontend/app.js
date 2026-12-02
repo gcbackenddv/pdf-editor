@@ -27,6 +27,7 @@ const state = {
   redoStack: [],
 };
 
+const appShell = document.querySelector(".app-shell");
 const pdfUpload = document.getElementById("pdf-upload");
 const imageUpload = document.getElementById("image-upload");
 const fileNameEl = document.getElementById("file-name");
@@ -905,6 +906,21 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   document.addEventListener("selectionchange", saveSelection);
 
   const applyStyleToSelection = (cssProp, cssVal, datasetUpdates = null) => {
+    // Ensure any bare text nodes typed directly into contenteditable are wrapped in <span>
+    Array.from(editor.childNodes).forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE && child.nodeValue) {
+        const sp = document.createElement("span");
+        sp.textContent = child.nodeValue;
+        sp.dataset.ptSize = String(fmt.fontSize);
+        sp.dataset.fontFamily = fmt.fontFamily;
+        sp.style.color = fmt.color;
+        sp.style.fontWeight = fmt.bold ? "bold" : "normal";
+        sp.style.fontStyle = fmt.italic ? "italic" : "normal";
+        sp.style.textDecoration = fmt.underline ? "underline" : "none";
+        editor.replaceChild(sp, child);
+      }
+    });
+
     const sel = window.getSelection();
     if (savedRange && sel) {
       sel.removeAllRanges();
@@ -916,6 +932,11 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       span.style[cssProp] = cssVal;
       if (datasetUpdates) Object.assign(span.dataset, datasetUpdates);
       span.appendChild(range.extractContents());
+      // Propagate new style to any nested spans inside the extracted fragment
+      span.querySelectorAll("span").forEach((inner) => {
+        inner.style[cssProp] = cssVal;
+        if (datasetUpdates) Object.assign(inner.dataset, datasetUpdates);
+      });
       range.insertNode(span);
       sel.removeAllRanges();
       const newRange = document.createRange();
@@ -1584,38 +1605,71 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const { nx, ny } = normCoords(e);
     const hit = hitTest(pageIdx, nx, ny);
     if (hit && hit.kind === "text") {
-      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.text, hit.fontSize, hit.color, (val) => {
-        if (val !== hit.text) {
-          pushHistory();
-          const measured = measureTextBoxNorm(canvas, val, hit.fontSize);
-          hit.text = val;
-          hit.width = measured.width;
-          hit.height = measured.height;
-          drawOverlay(canvas, pageIdx);
-        }
-      });
+      const styleObj = {
+        color: hit.color,
+        fontFamily: hit.fontFamily || "sans",
+        bold: !!hit.bold,
+        italic: !!hit.italic,
+        underline: !!hit.underline,
+        runs: hit.runs,
+      };
+      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.text, hit.fontSize, styleObj, (val, fmt) => {
+        pushHistory();
+        const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, null, fmt.fontFamily, fmt.bold, fmt.italic);
+        hit.text = val;
+        hit.runs = fmt.runs || [];
+        hit.fontSize = fmt.fontSize;
+        hit.fontFamily = fmt.fontFamily;
+        hit.bold = fmt.bold;
+        hit.italic = fmt.italic;
+        hit.underline = fmt.underline;
+        hit.color = fmt.color;
+        hit.width = measured.width;
+        hit.height = measured.height;
+        drawOverlay(canvas, pageIdx);
+      }, () => deleteSelectedItem());
     } else if (hit && hit.kind === "textReplace") {
-      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.newText, hit.fontSize, hit.color, (val) => {
-        if (val !== hit.newText) {
-          pushHistory();
-          const wrapW = isMultiLineBlock(hit.origHeight, hit.fontSize, canvas) ? hit.origWidth : null;
-          const measured = measureTextBoxNorm(canvas, val, hit.fontSize, wrapW);
-          hit.newText = val;
-          hit.width = wrapW ? Math.max(hit.origWidth, measured.width) : measured.width;
-          hit.height = measured.height;
-          drawOverlay(canvas, pageIdx);
-        }
-      });
+      const styleObj = {
+        color: hit.color,
+        fontFamily: hit.fontFamily || "sans",
+        bold: !!hit.bold,
+        italic: !!hit.italic,
+        underline: !!hit.underline,
+        runs: hit.runs,
+      };
+      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.newText, hit.fontSize, styleObj, (val, fmt) => {
+        pushHistory();
+        const wrapW = isMultiLineBlock(hit.origHeight, fmt.fontSize, canvas) ? hit.origWidth : null;
+        const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
+        hit.newText = val;
+        hit.runs = fmt.runs || [];
+        hit.fontSize = fmt.fontSize;
+        hit.fontFamily = fmt.fontFamily;
+        hit.bold = fmt.bold;
+        hit.italic = fmt.italic;
+        hit.underline = fmt.underline;
+        hit.color = fmt.color;
+        hit.width = wrapW ? Math.max(hit.origWidth, measured.width) : measured.width;
+        hit.height = measured.height;
+        drawOverlay(canvas, pageIdx);
+      }, () => deleteSelectedItem());
     } else {
       const touchPad = e.pointerType === "touch" ? 0.015 : 0.002;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       if (found) {
         const ln = found.line;
-        spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, ln.color || "#111827", (val) => {
+        const styleObj = {
+          color: ln.color || "#111827",
+          fontFamily: ln.font_family || "sans",
+          bold: !!ln.bold,
+          italic: !!ln.italic,
+          runs: ln.runs || [],
+        };
+        spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
           pushHistory();
           const id = uid();
-          const wrapW = isMultiLineBlock(ln.height, ln.font_size || 12, canvas) ? ln.width : null;
-          const measured = measureTextBoxNorm(canvas, val, ln.font_size || 12, wrapW);
+          const wrapW = isMultiLineBlock(ln.height, fmt.fontSize, canvas) ? ln.width : null;
+          const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
           state.items.push({
             id,
             kind: "textReplace",
@@ -1629,8 +1683,13 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
             width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
             height: measured.height,
             newText: val,
-            fontSize: ln.font_size || 12,
-            color: ln.color || "#111827",
+            runs: fmt.runs || [],
+            fontSize: fmt.fontSize,
+            fontFamily: fmt.fontFamily,
+            bold: fmt.bold,
+            italic: fmt.italic,
+            underline: fmt.underline,
+            color: fmt.color,
           });
           state.selectedId = id;
           syncHistoryButtons();
@@ -2215,6 +2274,19 @@ function serializeRun(r) {
     color: r.color || "#111827",
   };
 }
+
+function syncViewportHeight() {
+  if (!appShell) return;
+  if (window.visualViewport) {
+    appShell.style.height = `${window.visualViewport.height}px`;
+    if (window.visualViewport.offsetTop > 0) {
+      window.scrollTo(0, 0);
+    }
+  }
+}
+
+window.visualViewport?.addEventListener("resize", syncViewportHeight);
+window.visualViewport?.addEventListener("scroll", syncViewportHeight);
 
 // Export PDF
 exportBtn.addEventListener("click", async () => {
