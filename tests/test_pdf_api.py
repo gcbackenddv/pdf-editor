@@ -277,3 +277,34 @@ def test_rich_runs_per_word_formatting():
         assert "BoldWord" in txt
     finally:
         out_doc.close()
+
+
+def test_text_replacement_preserves_colored_background():
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=200)
+        page.insert_text((40, 80), "Original", fontsize=18, render_mode=3)
+        box = page.search_for("Original")[0]
+        page.draw_rect(box, color=None, fill=(1, 0.8, 0))
+        page.insert_text((40, 80), "Original", fontsize=18)
+        raw = doc.tobytes()
+        sample = (int(box.x0 + 2), int(box.y1 - 2))
+        original_color = page.get_pixmap().pixel(*sample)
+
+    assert original_color == (255, 204, 0)
+    region = dict(x=box.x0 / 300, y=box.y0 / 200, width=box.width / 300, height=box.height / 200)
+    files = {"file": ("color.pdf", raw, "application/pdf")}
+    preview = client.post("/api/pdf/render-clean-page", files=files, data={
+        "payload": json.dumps(dict(page_index=0, scale=1, rects=[region]))
+    })
+    assert preview.status_code == 200
+    assert fitz.Pixmap(preview.content).pixel(*sample) == original_color
+
+    replacement = dict(page_index=0, new_text="Edited", font_size=18, **region)
+    replacement.update({"orig_" + key: value for key, value in region.items()})
+    export = client.post("/api/pdf/apply", files=files, data={
+        "operations": json.dumps({"text_replacements": [replacement]})
+    })
+    assert export.status_code == 200
+    with fitz.open(stream=export.content) as doc:
+        assert doc[0].get_pixmap().pixel(*sample) == original_color
+        assert doc[0].get_text().strip() == "Edited"
