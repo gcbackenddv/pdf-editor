@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=24" />
+  <link rel="stylesheet" href="/styles.css?v=26" />
 </head>
 <body>
   <div class="app-shell">
@@ -171,6 +171,8 @@
         <button type="button" class="fmt-circle" data-tab="color" title="Text Color">A≡</button>
         <button type="button" class="fmt-circle" data-tab="bg" title="Background Color" aria-label="Background Color">🖍</button>
         <button type="button" class="fmt-circle" data-tab="align" title="Text alignment" aria-label="Text alignment">☰</button>
+        <button type="button" class="fmt-circle" data-tab="bullets" title="Bulleted List" aria-label="Bulleted List">•≡</button>
+        <button type="button" class="fmt-circle" data-tab="numbers" title="Numbered List" aria-label="Numbered List">1≡</button>
         <label class="fmt-color-ring" title="Custom Color">
           <input id="fmt-color-input" type="color" value="#111827" />
         </label>
@@ -215,6 +217,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=24"></script>
+  <script type="module" src="/app.js?v=26"></script>
 </body>
 </html>
