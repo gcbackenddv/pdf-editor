@@ -2,6 +2,7 @@ import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
 
+let documentFonts = new Map();
 const state = {
   file: null,
   pdfDoc: null,
@@ -104,13 +105,43 @@ function pushHistory() {
 }
 
 function syncHistoryButtons() {
+  syncShapeOptions();
   undoBtn.disabled = state.undoStack.length === 0;
   redoBtn.disabled = state.redoStack.length === 0;
   if (deleteItemBtn) deleteItemBtn.disabled = !state.selectedId;
 }
 
-function showAnnotToolbar() {}
-function hideAnnotToolbar() {}
+const shapeOptions = document.querySelector("#shape-options");
+const borderPicker = document.querySelector("#shape-border");
+const fillPicker = document.querySelector("#shape-fill");
+const transparentFill = document.querySelector("#shape-transparent");
+const shapeDefaults = { color: borderPicker.value, fillColor: null };
+
+function syncShapeOptions() {
+  const selected = state.tool === "select" ? getSelectedItem() : null;
+  const shape = selected?.kind === "shape" ? selected.shape : state.tool;
+  const visible = state.pdfDoc && ["rect", "circle", "arrow"].includes(shape);
+  shapeOptions.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const style = selected || shapeDefaults;
+  borderPicker.value = style.color;
+  if (style.fillColor) fillPicker.value = style.fillColor;
+  transparentFill.checked = !style.fillColor;
+  for (const input of [fillPicker, transparentFill]) input.parentElement.classList.toggle("hidden", shape === "arrow");
+}
+
+shapeOptions.addEventListener("change", event => {
+  const selected = state.tool === "select" ? getSelectedItem() : null;
+  const style = selected?.kind === "shape" ? selected : shapeDefaults;
+  if (style === selected) pushHistory();
+  if (event.target === borderPicker) style.color = borderPicker.value;
+  else style.fillColor = event.target === transparentFill && transparentFill.checked ? null : fillPicker.value;
+  syncShapeOptions();
+  redrawAllOverlays();
+});
+
+function showAnnotToolbar() { syncShapeOptions(); }
+function hideAnnotToolbar() { syncShapeOptions(); }
 
 function deleteSelectedItem() {
   if (!state.selectedId) return;
@@ -153,6 +184,7 @@ redoBtn.addEventListener("click", () => {
 toolsBar.addEventListener("click", (e) => {
   const btn = e.target.closest(".dock-btn");
   if (!btn) return;
+  activeEditorSession?.commit();
   const tool = btn.dataset.toolName || btn.dataset.tool;
 
   if (tool === "signature") {
@@ -175,6 +207,7 @@ function setActiveTool(tool) {
     const t = b.dataset.toolName || b.dataset.tool;
     b.classList.toggle("active", t === tool);
   });
+  syncShapeOptions();
   updateLayerInteractivity();
   hideTextSelectionMenu();
   if (tool !== "select") {
@@ -298,46 +331,61 @@ imageUpload.addEventListener("change", (e) => {
 
 // Smooth Signature Pad (quadratic bezier)
 const sigCtx = signaturePad.getContext("2d");
-let sigPoints = [];
-let sigDrawing = false;
+let signingPointer = null;
+let previousPoint = null;
+let hasSignature = false;
 
 function openSignatureModal() {
   signatureModal.classList.remove("hidden");
+  sigUseBtn.disabled = !hasSignature;
 }
 
 sigCloseBtn.addEventListener("click", () => signatureModal.classList.add("hidden"));
 sigClearBtn.addEventListener("click", () => {
   sigCtx.clearRect(0, 0, signaturePad.width, signaturePad.height);
+  hasSignature = false;
+  sigUseBtn.disabled = true;
 });
 
-signaturePad.addEventListener("pointerdown", (e) => {
-  sigDrawing = true;
+function signaturePoint(event) {
   const rect = signaturePad.getBoundingClientRect();
-  sigPoints = [{ x: e.clientX - rect.left, y: e.clientY - rect.top }];
-});
-signaturePad.addEventListener("pointermove", (e) => {
-  if (!sigDrawing) return;
-  const rect = signaturePad.getBoundingClientRect();
-  sigPoints.push({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-  if (sigPoints.length < 3) return;
-  const p0 = sigPoints[sigPoints.length - 3];
-  const p1 = sigPoints[sigPoints.length - 2];
-  const p2 = sigPoints[sigPoints.length - 1];
-  const mid1x = (p0.x + p1.x) / 2;
-  const mid1y = (p0.y + p1.y) / 2;
-  const mid2x = (p1.x + p2.x) / 2;
-  const mid2y = (p1.y + p2.y) / 2;
+  return {
+    x: (event.clientX - rect.left) * signaturePad.width / rect.width,
+    y: (event.clientY - rect.top) * signaturePad.height / rect.height,
+  };
+}
+
+signaturePad.addEventListener("pointerdown", event => {
+  if (signingPointer !== null || event.button !== 0) return;
+  event.preventDefault();
+  signingPointer = event.pointerId;
+  signaturePad.setPointerCapture(signingPointer);
+  previousPoint = signaturePoint(event);
+  sigCtx.fillStyle = sigCtx.strokeStyle = "#111827";
   sigCtx.lineWidth = 2.5;
-  sigCtx.lineCap = "round";
-  sigCtx.strokeStyle = "#111827";
+  sigCtx.lineCap = sigCtx.lineJoin = "round";
   sigCtx.beginPath();
-  sigCtx.moveTo(mid1x, mid1y);
-  sigCtx.quadraticCurveTo(p1.x, p1.y, mid2x, mid2y);
-  sigCtx.stroke();
+  sigCtx.arc(previousPoint.x, previousPoint.y, 1.25, 0, Math.PI * 2);
+  sigCtx.fill();
+  hasSignature = true;
+  sigUseBtn.disabled = false;
 });
-window.addEventListener("pointerup", () => {
-  sigDrawing = false;
-  sigPoints = [];
+
+function extendSignature(event) {
+  if (signingPointer !== event.pointerId) return;
+  const samples = event.getCoalescedEvents?.() || [];
+  sigCtx.beginPath();
+  sigCtx.moveTo(previousPoint.x, previousPoint.y);
+  for (const sample of [...samples, event]) {
+    previousPoint = signaturePoint(sample);
+    sigCtx.lineTo(previousPoint.x, previousPoint.y);
+  }
+  sigCtx.stroke();
+}
+signaturePad.addEventListener("pointermove", extendSignature);
+signaturePad.addEventListener("pointerup", extendSignature);
+signaturePad.addEventListener("lostpointercapture", event => {
+  if (event.pointerId === signingPointer) signingPointer = null;
 });
 
 sigUseBtn.addEventListener("click", () => {
@@ -368,6 +416,17 @@ async function fetchTextBlocks(file) {
     const res = await fetch("/api/pdf/text-blocks", { method: "POST", body: fd });
     if (!res.ok) return;
     const data = await res.json();
+    const fonts = new Map();
+    await Promise.all(Object.entries(data.fonts || {}).map(async ([name, encoded], index) => {
+      const alias = "PdfFace" + uid() + index;
+      try {
+        const face = new FontFace(alias, "url(data:application/octet-stream;base64," + encoded + ")");
+        document.fonts.add(await face.load());
+        fonts.set(name, alias);
+      } catch { /* Use the original installed face or the family fallback. */ }
+    }));
+    if (file !== state.file) return;
+    documentFonts = fonts;
     const map = {};
     for (const p of data.pages || []) {
       map[p.page_index] = p.lines || [];
@@ -662,9 +721,10 @@ textSelectionMenu.addEventListener("click", (e) => {
     const minY = Math.min(...selData.rects.map((r) => r.y));
     const maxX = Math.max(...selData.rects.map((r) => r.x + r.width));
     const maxY = Math.max(...selData.rects.map((r) => r.y + r.height));
-    const estFontSize = Math.max(10, Math.round((first.height * 600) * 0.72));
+    const source = findExistingTextLine(selData.pageIndex, minX + first.width / 2, minY + first.height / 2)?.line;
+    const estFontSize = source?.font_size || Math.max(10, Math.round((first.height * 600) * 0.72));
 
-    spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, "#111827", (val) => {
+    spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, { ...source, fontFamily: source?.font_family, runs: [{ ...source?.runs?.[0], text: selData.text }] }, (val, fmt) => {
       pushHistory();
       const id = uid();
       state.items.push({
@@ -677,10 +737,11 @@ textSelectionMenu.addEventListener("click", (e) => {
         origHeight: maxY - minY,
         x: minX,
         y: minY,
-        width: Math.max(maxX - minX, 0.35),
+        ...fmt,
+        width: fmt.width || Math.max(maxX - minX, 0.35),
         height: Math.max(maxY - minY, 0.05),
         newText: val,
-        fontSize: estFontSize,
+        fontSize: fmt.fontSize,
         color: "#111827",
       });
       state.selectedId = id;
@@ -732,16 +793,17 @@ function getSelectedItem() {
   return state.items.find((it) => it.id === state.selectedId) || null;
 }
 
-function fontFamilyCss(family) {
+function fontFamilyCss(family, sourceFont) {
+  if (sourceFont) return JSON.stringify(documentFonts.get(sourceFont) || sourceFont) + ", " + fontFamilyCss(family);
   if (family === "serif") return "'Times New Roman', Georgia, serif";
   if (family === "mono") return "'Courier New', Consolas, monospace";
   return "Helvetica, Arial, sans-serif";
 }
 
-function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false) {
+function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null) {
   const pxFont = fontSize * 1.35 * state.zoom;
   const style = `${italic ? "italic " : ""}${bold ? "bold " : ""}`;
-  return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family)}` };
+  return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family, sourceFont)}` };
 }
 
 function rgbCssToHex(rgb) {
@@ -773,6 +835,7 @@ function extractRunsFromEditor(editor, baseFmt) {
     const st = node.style || {};
     const ds = node.dataset || {};
     const next = {
+      sourceFont: ds.sourceFont ?? cur.sourceFont,
       fontSize: ds.ptSize ? Number(ds.ptSize) : cur.fontSize,
       fontFamily: ds.fontFamily || cur.fontFamily,
       bold:
@@ -821,7 +884,7 @@ function extractRunsFromEditor(editor, baseFmt) {
       prev.italic === r.italic &&
       prev.underline === r.underline &&
       Math.abs(prev.fontSize - r.fontSize) < 0.2 &&
-      prev.fontFamily === r.fontFamily
+      prev.sourceFont === r.sourceFont && prev.fontFamily === r.fontFamily
     ) {
       prev.text += r.text;
     } else {
@@ -840,6 +903,9 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
 
   const styleOpts = typeof color === "object" ? { ...color } : { color };
   const fmt = {
+    width: styleOpts.width,
+    alignment: styleOpts.alignment || "left",
+    sourceFont: styleOpts.runs?.[0]?.source_font || styleOpts.runs?.[0]?.sourceFont,
     fontSize: Number(fontSize) || 14,
     fontFamily: styleOpts.fontFamily || "sans",
     bold: !!styleOpts.bold,
@@ -849,6 +915,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   };
   const initialRuns = Array.isArray(styleOpts.runs) && styleOpts.runs.length
     ? styleOpts.runs.map((r) => ({
+        sourceFont: r.source_font || r.sourceFont,
         text: r.text || "",
         fontSize: Number(r.font_size ?? r.fontSize ?? fmt.fontSize),
         fontFamily: r.font_family ?? r.fontFamily ?? fmt.fontFamily,
@@ -869,9 +936,16 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editor.contentEditable = "true";
   editor.spellcheck = false;
 
+  if (styleOpts.width) {
+    wrap.style.left = (normX * 100) + "%";
+    wrap.style.top = (normY * 100) + "%";
+    wrap.style.width = (styleOpts.width * 100) + "%";
+    editor.style.cssText += "min-width:0;max-width:none;width:100%;padding:0;border:0;outline:1px solid var(--blue)";
+  }
+  editor.style.textAlign = fmt.alignment;
   const basePx = fmt.fontSize * 1.35 * state.zoom;
-  editor.style.fontSize = `${window.innerWidth <= 900 ? Math.max(15, basePx) : basePx}px`;
-  editor.style.fontFamily = fontFamilyCss(fmt.fontFamily);
+  editor.style.fontSize = `${basePx}px`;
+  editor.style.fontFamily = fontFamilyCss(fmt.fontFamily, fmt.sourceFont);
   editor.style.color = fmt.color;
 
   const hex = fmt.color.replace("#", "");
@@ -884,6 +958,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   for (const run of initialRuns) {
     const sp = document.createElement("span");
     sp.textContent = run.text;
+    sp.dataset.sourceFont = run.sourceFont || "";
+    sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont);
     sp.dataset.ptSize = String(run.fontSize);
     sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
     sp.style.color = run.color;
@@ -891,7 +967,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     sp.style.fontStyle = run.italic ? "italic" : "normal";
     sp.style.textDecoration = run.underline ? "underline" : "none";
     const runPx = run.fontSize * 1.35 * state.zoom;
-    sp.style.fontSize = `${window.innerWidth <= 900 ? Math.max(15, runPx) : runPx}px`;
+    sp.style.fontSize = `${runPx}px`;
     editor.appendChild(sp);
   }
 
@@ -985,7 +1061,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         btn.addEventListener("pointerdown", (e) => e.preventDefault());
         btn.addEventListener("click", () => {
           fmt.fontFamily = fam;
-          applyStyleToSelection("fontFamily", fontFamilyCss(fam), { fontFamily: fam });
+          fmt.sourceFont = "";
+          applyStyleToSelection("fontFamily", fontFamilyCss(fam), { fontFamily: fam, sourceFont: "" });
           renderFormatSubrow();
         });
         formatSubrow.appendChild(btn);
@@ -1001,13 +1078,33 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         btn.addEventListener("click", () => {
           fmt.fontSize = sz;
           const visPx = sz * 1.35 * state.zoom;
-          applyStyleToSelection("fontSize", `${window.innerWidth <= 900 ? Math.max(15, visPx) : visPx}px`, {
+          applyStyleToSelection("fontSize", `${visPx}px`, {
             ptSize: String(sz),
           });
           renderFormatSubrow();
         });
         formatSubrow.appendChild(btn);
       });
+    } else if (activeTab === "align") {
+      for (const alignment of ["left", "center", "right", "justify"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "sub-pill";
+        button.textContent = alignment[0].toUpperCase() + alignment.slice(1);
+        button.classList.toggle("active", fmt.alignment === alignment);
+        button.setAttribute("aria-pressed", String(fmt.alignment === alignment));
+        button.onpointerdown = e => e.preventDefault();
+        button.onclick = () => {
+          fmt.alignment = alignment;
+          fmt.width = styleOpts.width || Math.min(0.4, 1 - normX);
+          wrap.style.width = fmt.width * 100 + "%";
+          editor.style.minWidth = "0";
+          editor.style.width = "100%";
+          editor.style.textAlign = alignment;
+          renderFormatSubrow();
+        };
+        formatSubrow.appendChild(button);
+      }
     } else if (activeTab === "color") {
       ["#111827", "#e5322d", "#2563eb", "#16a34a", "#7c3aed", "#d97706", "#ffffff"].forEach((col) => {
         const sw = document.createElement("button");
@@ -1031,7 +1128,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   headerActions.classList.add("hidden");
   editHeaderActions.classList.remove("hidden");
   editDeleteBtn.classList.toggle("hidden", !onDelete);
-  toolsBar.classList.add("hidden");
+  toolsBar.classList.add("editing-text");
   pagePillBar?.classList.add("hidden");
   textFormatDock.classList.remove("hidden");
 
@@ -1106,7 +1203,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     editHeaderActions.classList.add("hidden");
     headerActions.classList.remove("hidden");
     textFormatDock.classList.add("hidden");
-    toolsBar.classList.remove("hidden");
+    toolsBar.classList.remove("editing-text");
     if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
     activeEditorSession = null;
   };
@@ -1249,35 +1346,42 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
     }
   }
 
-  let curX = startX;
-  let curY = startY;
-  let lineMaxPx = (fallback.fontSize || 12) * 1.35 * state.zoom;
+  let y = startY;
+  let line = [];
+  let width = 0;
   ctx.textBaseline = "top";
-
-  for (const tok of tokens) {
-    if (tok.text === "\n") {
-      curX = startX;
-      curY += lineMaxPx * 1.25;
-      continue;
+  function paint(wrapped) {
+    while (line.length && !line.at(-1).text.trim()) width -= line.pop().width;
+    const spare = Math.max(0, (maxWidthPx || width) - width);
+    const gaps = line.filter(token => !token.text.trim()).length;
+    let x = startX;
+    if (fallback.alignment === "center") x += spare / 2;
+    if (fallback.alignment === "right") x += spare;
+    let height = (fallback.fontSize || 12) * 1.35 * state.zoom;
+    for (const token of line) {
+      ctx.font = token.css;
+      ctx.fillStyle = token.color || "#111827";
+      ctx.fillText(token.text, x, y);
+      if (token.underline) ctx.fillRect(x, y + token.pxFont, token.width, Math.max(1, token.pxFont * 0.07));
+      height = Math.max(height, token.pxFont);
+      x += token.width;
+      if (wrapped && fallback.alignment === "justify" && !token.text.trim()) x += spare / gaps;
     }
-    const { pxFont, css } = buildCanvasFont(tok.fontSize, tok.fontFamily, tok.bold, tok.italic);
-    ctx.font = css;
-    const tw = ctx.measureText(tok.text).width;
-    if (maxWidthPx && curX > startX && curX - startX + tw > maxWidthPx && tok.text.trim()) {
-      curX = startX;
-      curY += lineMaxPx * 1.25;
-      lineMaxPx = pxFont;
-    } else {
-      lineMaxPx = Math.max(lineMaxPx, pxFont);
-    }
-    if (curX === startX && !tok.text.trim()) continue;
-    ctx.fillStyle = tok.color || "#111827";
-    ctx.fillText(tok.text, curX, curY);
-    if (tok.underline && tok.text.trim()) {
-      ctx.fillRect(curX, curY + pxFont * 1.02, tw, Math.max(1, pxFont * 0.07));
-    }
-    curX += tw;
+    y += height * 1.25;
+    line = [];
+    width = 0;
   }
+  for (const token of tokens) {
+    if (token.text === "\n") { paint(false); continue; }
+    const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font);
+    ctx.font = font.css;
+    const advance = ctx.measureText(token.text).width;
+    if (maxWidthPx && line.length && token.text.trim() && width + advance > maxWidthPx) paint(true);
+    if (!line.length && !token.text.trim()) continue;
+    line.push({ ...token, ...font, width: advance });
+    width += advance;
+  }
+  paint(false);
 }
 
 function drawOverlay(canvas, pageIdx, previewItem = null) {
@@ -1328,7 +1432,30 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     ctx.restore();
   }
 
+  const resizeGrip = canvas.parentElement.querySelector(".resize-grip");
+  if (resizeGrip) resizeGrip.hidden = true;
   const pageItems = state.items.filter((it) => it.pageIndex === pageIdx);
+  const textLayer = canvas.parentElement.querySelector(".text-layer");
+  if (textLayer && window.matchMedia("(any-pointer: coarse)").matches) {
+    const targets = new Map(Array.from(textLayer.querySelectorAll(".item-touch-target"), el => [el.dataset.id, el]));
+    for (const item of pageItems) {
+      if (state.tool !== "select" || state.spacePanning) break;
+      const box = getItemBounds(item);
+      let target = targets.get(item.id);
+      if (!target) {
+        target = document.createElement("div");
+        target.className = "item-touch-target";
+        target.dataset.id = item.id;
+        textLayer.appendChild(target);
+      }
+      targets.delete(item.id);
+      Object.assign(target.style, {
+        left: (box.x * w - 4) + "px", top: (box.y * h - 4) + "px",
+        width: (box.w * w + 8) + "px", height: (box.h * h + 8) + "px",
+      });
+    }
+    for (const target of targets.values()) target.remove();
+  }
   if (previewItem) pageItems.push(previewItem);
 
   for (const item of pageItems) {
@@ -1360,6 +1487,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.globalAlpha = 1.0;
       if (item.newText.trim() || (item.runs && item.runs.length)) {
         drawRichRuns(ctx, item.runs, item.x * w, item.y * h, (item.width || item.origWidth) * w, {
+          alignment: item.alignment,
           text: item.newText,
           fontSize: item.fontSize,
           fontFamily: item.fontFamily,
@@ -1377,6 +1505,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.globalAlpha = item.isHighlight ? Math.min(0.4, item.opacity ?? 0.35) : (item.opacity ?? 1.0);
       drawSmoothStroke(ctx, item.points, w, h);
     } else if (item.kind === "shape") {
+      if (item.fillColor) ctx.fillStyle = item.fillColor;
       ctx.strokeStyle = item.color;
       ctx.lineWidth = item.strokeWidth * state.zoom;
       const x0 = item.x * w;
@@ -1384,10 +1513,12 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       const x1 = (item.x + item.width) * w;
       const y1 = (item.y + item.height) * h;
       if (item.shape === "rect") {
+        if (item.fillColor) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
         ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       } else if (item.shape === "circle") {
         ctx.beginPath();
         ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+        if (item.fillColor) ctx.fill();
         ctx.stroke();
       } else if (item.shape === "arrow") {
         ctx.beginPath();
@@ -1407,7 +1538,8 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.lineWidth = 1.5;
       ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
     } else if (item.kind === "text") {
-      drawRichRuns(ctx, item.runs, item.x * w, item.y * h, null, {
+      drawRichRuns(ctx, item.runs, item.x * w, item.y * h, item.width * w, {
+        alignment: item.alignment,
         text: item.text,
         fontSize: item.fontSize,
         fontFamily: item.fontFamily,
@@ -1417,7 +1549,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         color: item.color,
       });
     } else if (item.kind === "image") {
-      if (!item._img) {
+      if (!(item._img instanceof HTMLImageElement)) {
         const img = new Image();
         img.onload = () => drawOverlay(canvas, pageIdx);
         img.src = item.dataUrl;
@@ -1437,6 +1569,11 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(box.x * w - 4, box.y * h - 4, box.w * w + 8, box.h * h + 8);
         if (item.kind !== "draw" && item.kind !== "markup") {
+          if (resizeGrip && state.tool === "select" && !state.spacePanning) {
+            resizeGrip.style.left = Math.min(w, (box.x + box.w) * w + 4) + "px";
+            resizeGrip.style.top = Math.min(h, (box.y + box.h) * h + 4) + "px";
+            resizeGrip.hidden = false;
+          }
           ctx.setLineDash([]);
           ctx.fillStyle = "#38bdf8";
           ctx.fillRect((box.x + box.w) * w - 1, (box.y + box.h) * h - 1, 9, 9);
@@ -1606,17 +1743,20 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const hit = hitTest(pageIdx, nx, ny);
     if (hit && hit.kind === "text") {
       const styleObj = {
+        alignment: hit.alignment,
         color: hit.color,
         fontFamily: hit.fontFamily || "sans",
         bold: !!hit.bold,
         italic: !!hit.italic,
         underline: !!hit.underline,
+        width: hit.width,
         runs: hit.runs,
       };
       spawnInlineTextarea(wrapper, hit.x, hit.y, hit.text, hit.fontSize, styleObj, (val, fmt) => {
         pushHistory();
         const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, null, fmt.fontFamily, fmt.bold, fmt.italic);
         hit.text = val;
+        hit.alignment = fmt.alignment;
         hit.runs = fmt.runs || [];
         hit.fontSize = fmt.fontSize;
         hit.fontFamily = fmt.fontFamily;
@@ -1624,17 +1764,19 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         hit.italic = fmt.italic;
         hit.underline = fmt.underline;
         hit.color = fmt.color;
-        hit.width = measured.width;
+        hit.width = fmt.width || measured.width;
         hit.height = measured.height;
         drawOverlay(canvas, pageIdx);
       }, () => deleteSelectedItem());
     } else if (hit && hit.kind === "textReplace") {
       const styleObj = {
+        alignment: hit.alignment,
         color: hit.color,
         fontFamily: hit.fontFamily || "sans",
         bold: !!hit.bold,
         italic: !!hit.italic,
         underline: !!hit.underline,
+        width: hit.width,
         runs: hit.runs,
       };
       spawnInlineTextarea(wrapper, hit.x, hit.y, hit.newText, hit.fontSize, styleObj, (val, fmt) => {
@@ -1642,6 +1784,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         const wrapW = isMultiLineBlock(hit.origHeight, fmt.fontSize, canvas) ? hit.origWidth : null;
         const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
         hit.newText = val;
+        hit.alignment = fmt.alignment;
         hit.runs = fmt.runs || [];
         hit.fontSize = fmt.fontSize;
         hit.fontFamily = fmt.fontFamily;
@@ -1649,7 +1792,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         hit.italic = fmt.italic;
         hit.underline = fmt.underline;
         hit.color = fmt.color;
-        hit.width = wrapW ? Math.max(hit.origWidth, measured.width) : measured.width;
+        hit.width = fmt.width || (wrapW ? Math.max(hit.origWidth, measured.width) : measured.width);
         hit.height = measured.height;
         drawOverlay(canvas, pageIdx);
       }, () => deleteSelectedItem());
@@ -1663,6 +1806,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           fontFamily: ln.font_family || "sans",
           bold: !!ln.bold,
           italic: !!ln.italic,
+          width: ln.width,
           runs: ln.runs || [],
         };
         spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
@@ -1680,9 +1824,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
             origHeight: ln.height,
             x: ln.x,
             y: ln.y,
-            width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+            width: fmt.width || Math.max(ln.width, measured.width),
             height: measured.height,
             newText: val,
+            alignment: fmt.alignment,
             runs: fmt.runs || [],
             fontSize: fmt.fontSize,
             fontFamily: fmt.fontFamily,
@@ -1700,10 +1845,64 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     }
   });
 
+  const grip = document.createElement("div");
+  grip.className = "resize-grip";
+  grip.hidden = true;
+  wrapper.appendChild(grip);
+  let resize = null;
+  grip.addEventListener("pointerdown", (event) => {
+    const item = getSelectedItem();
+    if (!item || resize || state.tool !== "select" || state.spacePanning) return;
+    event.preventDefault();
+    event.stopPropagation();
+    grip.setPointerCapture(event.pointerId);
+    const rect = canvas.getBoundingClientRect();
+    resize = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      width: item.width, height: item.height, pageWidth: rect.width, pageHeight: rect.height,
+      changed: false };
+  });
+  grip.addEventListener("pointermove", (event) => {
+    if (resize?.pointer !== event.pointerId) return;
+    const { item, width, height, pageWidth, pageHeight } = resize;
+    const dx = (event.clientX - resize.x) / pageWidth;
+    const dy = (event.clientY - resize.y) / pageHeight;
+    if (!resize.changed) {
+      if (!dx && !dy) return;
+      pushHistory();
+      resize.changed = true;
+    }
+    const bounds = getItemBounds(item);
+    const nextWidth = Math.min(1 - bounds.x, Math.max(0.03, Math.abs(width) + dx));
+    const nextHeight = Math.min(1 - bounds.y, Math.max(0.02, Math.abs(height) + dy));
+    if (width < 0) item.x = bounds.x + nextWidth;
+    if (height < 0) item.y = bounds.y + nextHeight;
+    item.width = width < 0 ? -nextWidth : nextWidth;
+    item.height = height < 0 ? -nextHeight : nextHeight;
+    drawOverlay(canvas, pageIdx);
+  });
+  grip.addEventListener("lostpointercapture", (event) => {
+    if (resize?.pointer === event.pointerId) resize = null;
+  });
+
   // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
   textLayerDiv.addEventListener("pointerdown", (e) => {
     if (state.tool !== "select" || state.spacePanning) return;
     const { nx, ny } = normCoords(e);
+    if (!e.isPrimary) return;
+    const touchId = e.pointerType === "touch" && e.target.closest(".item-touch-target")?.dataset.id;
+    if (touchId) {
+      const item = state.items.find(it => it.id === touchId);
+      if (!item) return;
+      e.preventDefault();
+      textLayerDiv.setPointerCapture(e.pointerId);
+      state.selectedId = item.id;
+      dragTarget = item;
+      dragMode = "touch-move";
+      dragStart = { nx, ny, pointer: e.pointerId };
+      syncHistoryButtons();
+      redrawAllOverlays();
+      return;
+    }
     const selectedItem = state.items.find((it) => it.id === state.selectedId && it.pageIndex === pageIdx);
     const hit = hitTest(pageIdx, nx, ny);
 
@@ -1740,11 +1939,13 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     if (hitReplaced && hitReplaced.kind === "textReplace") {
       state.selectedId = hitReplaced.id;
       const styleObj = {
+        alignment: hitReplaced.alignment,
         color: hitReplaced.color,
         fontFamily: hitReplaced.fontFamily || "sans",
         bold: !!hitReplaced.bold,
         italic: !!hitReplaced.italic,
         underline: !!hitReplaced.underline,
+        width: hitReplaced.width,
         runs: hitReplaced.runs,
       };
       spawnInlineTextarea(
@@ -1759,13 +1960,14 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           const wrapW = isMultiLineBlock(hitReplaced.origHeight, fmt.fontSize, canvas) ? hitReplaced.origWidth : null;
           const measured = measureTextBoxNorm(canvas, val, fmt.fontSize, wrapW, fmt.fontFamily, fmt.bold, fmt.italic);
           hitReplaced.newText = val;
+          hitReplaced.alignment = fmt.alignment;
           hitReplaced.runs = fmt.runs || [];
           hitReplaced.fontSize = fmt.fontSize;
           hitReplaced.color = fmt.color;
           hitReplaced.bold = fmt.bold;
           hitReplaced.italic = fmt.italic;
           hitReplaced.underline = fmt.underline;
-          hitReplaced.width = wrapW ? Math.max(hitReplaced.origWidth, measured.width) : measured.width;
+          hitReplaced.width = fmt.width || (wrapW ? Math.max(hitReplaced.origWidth, measured.width) : measured.width);
           hitReplaced.height = measured.height;
           drawOverlay(canvas, pageIdx);
         },
@@ -1783,7 +1985,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         fontFamily: ln.font_family || "sans",
         bold: !!ln.bold,
         italic: !!ln.italic,
-        runs: ln.runs || [],
+        width: ln.width,
+          runs: ln.runs || [],
       };
       spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
         pushHistory();
@@ -1800,9 +2003,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           origHeight: ln.height,
           x: ln.x,
           y: ln.y,
-          width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+          width: fmt.width || Math.max(ln.width, measured.width),
           height: measured.height,
           newText: val,
+          alignment: fmt.alignment,
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
@@ -1887,9 +2091,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           pageIndex: pageIdx,
           x: nx,
           y: ny,
-          width: measured.width,
+          width: fmt.width || measured.width,
           height: measured.height,
           text: val,
+          alignment: fmt.alignment,
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
@@ -1922,7 +2127,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         x: Math.max(0, nx - 0.1),
         y: Math.max(0, ny - 0.05),
         width: 0.22,
-        height: 0.1,
+        height: state.tool === "signature"
+          ? 0.22 * canvas.clientWidth / canvas.clientHeight * signaturePad.height / signaturePad.width
+          : 0.1,
         dataUrl,
       };
       state.items.push(item);
@@ -1958,7 +2165,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         y: ny,
         width: 0,
         height: 0,
-        color: state.color,
+        color: shapeDefaults.color,
+        fillColor: state.tool === "arrow" ? null : shapeDefaults.fillColor,
         strokeWidth: Math.max(2, state.size / 5),
         opacity: 1.0,
       };
@@ -2009,7 +2217,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
               origHeight: ln.height,
               x: ln.x,
               y: ln.y,
-              width: wrapW ? Math.max(ln.width, measured.width) : measured.width,
+              width: Math.max(ln.width, measured.width),
               height: Math.max(ln.height, measured.height),
               newText: ln.text,
               fontSize: ln.font_size || 12,
@@ -2050,9 +2258,21 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     }
 
     if (dragTarget && dragStart) {
-      const dx = nx - dragStart.nx;
-      const dy = ny - dragStart.ny;
-      dragStart = { nx, ny };
+      if (dragStart.pointer != null && dragStart.pointer !== e.pointerId) return;
+      let dx = nx - dragStart.nx;
+      let dy = ny - dragStart.ny;
+      if (dragMode === "touch-move") {
+        if (!dragStart.moved) {
+          const rect = canvas.getBoundingClientRect();
+          if (Math.hypot(dx * rect.width, dy * rect.height) < 3) return;
+          pushHistory();
+          dragStart.moved = true;
+        }
+        const box = getItemBounds(dragTarget);
+        dx = Math.max(-box.x, Math.min(1 - box.x - box.w, dx));
+        dy = Math.max(-box.y, Math.min(1 - box.y - box.h, dy));
+      }
+      Object.assign(dragStart, { nx, ny });
       if (dragMode === "resize") {
         dragTarget.width = Math.max(0.03, (dragTarget.width || 0.2) + dx);
         dragTarget.height = Math.max(0.02, (dragTarget.height || 0.05) + dy);
@@ -2085,7 +2305,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     drawOverlay(canvas, pageIdx, activeDraft);
   });
 
-  const finishPointer = () => {
+  const finishPointer = (event) => {
+    if (dragStart?.pointer != null && dragStart.pointer !== event.pointerId) return;
     if (pendingEditLine) {
       const info = pendingEditLine;
       pendingEditLine = null;
@@ -2266,6 +2487,7 @@ window.addEventListener("keyup", (e) => {
 function serializeRun(r) {
   return {
     text: r.text || "",
+    source_font: r.sourceFont ?? r.source_font ?? null,
     font_size: Number(r.fontSize ?? r.font_size ?? 12),
     font_family: r.fontFamily || r.font_family || "sans",
     bold: !!r.bold,
@@ -2318,6 +2540,7 @@ exportBtn.addEventListener("click", async () => {
           height: it.height,
           text: it.text,
           runs: (it.runs || []).map(serializeRun),
+          alignment: it.alignment || "left",
           font_size: it.fontSize,
           font_family: it.fontFamily || "sans",
           bold: !!it.bold,
@@ -2340,6 +2563,7 @@ exportBtn.addEventListener("click", async () => {
           height: it.height,
           new_text: it.newText,
           runs: (it.runs || []).map(serializeRun),
+          alignment: it.alignment || "left",
           font_size: it.fontSize,
           font_family: it.fontFamily || "sans",
           bold: !!it.bold,
@@ -2376,6 +2600,7 @@ exportBtn.addEventListener("click", async () => {
           width: it.width,
           height: it.height,
           stroke_color: it.color,
+          fill_color: it.fillColor || null,
           stroke_width: it.strokeWidth,
           opacity: it.opacity ?? 1.0,
         })),
