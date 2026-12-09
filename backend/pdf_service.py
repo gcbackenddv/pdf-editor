@@ -293,14 +293,15 @@ def _runs_to_html(runs: list, aliases=None, alignment="left") -> str:
         fam = family_map.get(r.font_family, "Helvetica, Arial, sans-serif")
         if aliases and r.source_font in aliases:
             fam = aliases[r.source_font] + ", " + fam
-        weight = "bold" if r.bold else "normal"
+        weight = str(r.font_weight) if r.font_weight is not None else ("bold" if r.bold else "normal")
         style = "italic" if r.italic else "normal"
         deco = "underline" if r.underline else "none"
         escaped = html_lib.escape(r.text).replace("\n", "<br/>")
+        bg_css = f"background-color:{r.bg_color};" if r.bg_color else ""
         parts.append(
             f'<span style="font-family:{fam};font-size:{r.font_size}pt;'
             f'font-weight:{weight};font-style:{style};text-decoration:{deco};'
-            f'color:{r.color};">{escaped}</span>'
+            f'color:{r.color};{bg_css}">{escaped}</span>'
         )
     return f'<div style="margin:0;padding:0;line-height:1.25;text-align:{alignment};">{"".join(parts)}</div>'
 
@@ -360,6 +361,8 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 min(pw, x0 + rep.width * pw + 2),
                 min(ph - 8, max(y0 + rep.height * ph, y0 + rep.font_size * 3.0)),
             )
+            if rep.bg_color:
+                page.draw_rect(rect, color=None, fill=hex_to_rgb(rep.bg_color))
             if rep.runs:
                 archive = fitz.Archive()
                 aliases = {}
@@ -378,7 +381,11 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 css = "body {margin:0;padding:0}" + "".join(rules)
                 page.insert_htmlbox(rect, _runs_to_html(rep.runs, aliases, rep.alignment), css=css, archive=archive)
                 continue
-            fontname = _resolve_pymupdf_font(rep.font_family, rep.bold, rep.italic)
+            fontname = _resolve_pymupdf_font(
+                rep.font_family,
+                rep.bold or (rep.font_weight is not None and rep.font_weight >= 600),
+                rep.italic,
+            )
             written = page.insert_textbox(
                 rect,
                 rep.new_text,
@@ -510,10 +517,16 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             color = hex_to_rgb(t.color)
             # Expand height if text needs more vertical space so it doesn't clip
             rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
+            if t.bg_color:
+                page.draw_rect(rect, color=None, fill=hex_to_rgb(t.bg_color), fill_opacity=t.opacity)
             if t.runs:
                 page.insert_htmlbox(rect, _runs_to_html(t.runs, alignment=t.alignment))
                 continue
-            t_font = _resolve_pymupdf_font(t.font_family, t.bold, t.italic)
+            t_font = _resolve_pymupdf_font(
+                t.font_family,
+                t.bold or (t.font_weight is not None and t.font_weight >= 600),
+                t.italic,
+            )
             page.insert_textbox(
                 rect,
                 t.text,
