@@ -1,5 +1,6 @@
 import base64
 import html as html_lib
+import struct
 import math
 import pymupdf as fitz
 
@@ -109,14 +110,43 @@ def _draw_text_underline(
     return reg
 
 
+def _font_names(data, pdf_name):
+    """Map PDF resource names and the font's own PostScript name to one face."""
+    names = {pdf_name.split("+")[-1]}
+    try:
+        count = struct.unpack_from(">H", data, 4)[0]
+        for i in range(count):
+            tag, _, offset, _ = struct.unpack_from(">4sIII", data, 12 + 16 * i)
+            if tag != b"name":
+                continue
+            _, records, strings = struct.unpack_from(">HHH", data, offset)
+            for j in range(records):
+                platform, _, _, kind, size, start = struct.unpack_from(">6H", data, offset + 6 + 12 * j)
+                if kind == 6:
+                    pos = offset + strings + start
+                    names.add(data[pos:pos + size].decode("utf-16-be" if platform in (0, 3) else "latin1").split("+")[-1])
+            break
+    except (struct.error, UnicodeError):
+        pass
+    return names
+
+
 def extract_text_lines(pdf_bytes: bytes) -> dict:
     """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
+        fonts = {}
         pages_out = []
         for idx, page in enumerate(doc):
             pw = page.rect.width or 1.0
             ph = page.rect.height or 1.0
+            for xref, ext, _, name, *_ in page.get_fonts():
+                key = name.split("+")[-1]
+                if ext in {"ttf", "otf"} and key not in fonts:
+                    data = doc.extract_font(xref)[3]
+                    if data:
+                        for face in _font_names(data, name):
+                            fonts[face] = base64.b64encode(data).decode("ascii")
             raw_dict = page.get_text("dict")
             paragraphs_out = []
 
@@ -144,6 +174,7 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                         line_runs.append(
                             {
                                 "text": sp_text,
+                                "source_font": sp.get("font", "").split("+")[-1],
                                 "font_size": round(float(sp.get("size", 12.0)), 2),
                                 "font_family": sp_fam,
                                 "bold": sp_bold,
@@ -217,7 +248,7 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                     )
 
             pages_out.append({"page_index": idx, "lines": paragraphs_out})
-        return {"pages": pages_out}
+        return {"pages": pages_out, "fonts": fonts}
     finally:
         doc.close()
 
@@ -239,7 +270,10 @@ def render_clean_page_png(
             for r in rects:
                 rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
                 page.add_redact_annot(rect, fill=False)
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+            page.apply_redactions(
+                images=fitz.PDF_REDACT_IMAGE_NONE,
+                graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+            )
         if rotation_delta % 360 != 0:
             page.set_rotation((page.rotation + rotation_delta) % 360)
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
@@ -248,7 +282,7 @@ def render_clean_page_png(
         doc.close()
 
 
-def _runs_to_html(runs: list) -> str:
+def _runs_to_html(runs: list, aliases=None, alignment="left") -> str:
     family_map = {
         "sans": "Helvetica, Arial, sans-serif",
         "serif": "'Times New Roman', Georgia, serif",
@@ -257,6 +291,8 @@ def _runs_to_html(runs: list) -> str:
     parts = []
     for r in runs:
         fam = family_map.get(r.font_family, "Helvetica, Arial, sans-serif")
+        if aliases and r.source_font in aliases:
+            fam = aliases[r.source_font] + ", " + fam
         weight = "bold" if r.bold else "normal"
         style = "italic" if r.italic else "normal"
         deco = "underline" if r.underline else "none"
@@ -266,7 +302,7 @@ def _runs_to_html(runs: list) -> str:
             f'font-weight:{weight};font-style:{style};text-decoration:{deco};'
             f'color:{r.color};">{escaped}</span>'
         )
-    return f'<div style="margin:0;padding:0;line-height:1.25;">{"".join(parts)}</div>'
+    return f'<div style="margin:0;padding:0;line-height:1.25;text-align:{alignment};">{"".join(parts)}</div>'
 
 
 def _to_pdf_rect(page: fitz.Page, x: float, y: float, w: float, h: float) -> fitz.Rect:
@@ -283,6 +319,8 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         page_count = len(doc)
+
+        source_fonts = {r.page_index: doc[r.page_index].get_fonts() for r in req.text_replacements if r.page_index < page_count}
 
         # 1. True Redactions (solid fill) & Transparent Text Replacements (preserves background)
         redacted_pages: set[int] = set()
@@ -303,7 +341,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 page.add_redact_annot(rect, fill=False)
                 replaced_pages.add(rep.page_index)
         for p_idx in replaced_pages:
-            doc[p_idx].apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+            doc[p_idx].apply_redactions(
+                images=fitz.PDF_REDACT_IMAGE_NONE,
+                graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+            )
 
         # Write replacement text in place (or at new dragged position)
         for rep in req.text_replacements:
@@ -316,16 +357,32 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             rect = fitz.Rect(
                 x0,
                 y0,
-                min(pw - 8, max(x0 + rep.width * pw, x0 + pw * 0.65)),
+                min(pw, x0 + rep.width * pw + 2),
                 min(ph - 8, max(y0 + rep.height * ph, y0 + rep.font_size * 3.0)),
             )
             if rep.runs:
-                page.insert_htmlbox(rect, _runs_to_html(rep.runs))
+                archive = fitz.Archive()
+                aliases = {}
+                rules = []
+                for xref, ext, _, name, *_ in source_fonts[rep.page_index]:
+                    if ext not in {"ttf", "otf"}:
+                        continue
+                    data = doc.extract_font(xref)[3]
+                    if data:
+                        alias = f"Original{xref}"
+                        filename = f"{alias}.{ext}"
+                        archive.add(data, filename)
+                        for face in _font_names(data, name):
+                            aliases[face] = alias
+                        rules.append(f"@font-face {{font-family:{alias};src:url({filename})}}")
+                css = "body {margin:0;padding:0}" + "".join(rules)
+                page.insert_htmlbox(rect, _runs_to_html(rep.runs, aliases, rep.alignment), css=css, archive=archive)
                 continue
             fontname = _resolve_pymupdf_font(rep.font_family, rep.bold, rep.italic)
             written = page.insert_textbox(
                 rect,
                 rep.new_text,
+                align=("left", "center", "right", "justify").index(rep.alignment),
                 fontsize=rep.font_size,
                 fontname=fontname,
                 color=hex_to_rgb(rep.color),
@@ -454,12 +511,13 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             # Expand height if text needs more vertical space so it doesn't clip
             rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
             if t.runs:
-                page.insert_htmlbox(rect, _runs_to_html(t.runs))
+                page.insert_htmlbox(rect, _runs_to_html(t.runs, alignment=t.alignment))
                 continue
             t_font = _resolve_pymupdf_font(t.font_family, t.bold, t.italic)
             page.insert_textbox(
                 rect,
                 t.text,
+                align=("left", "center", "right", "justify").index(t.alignment),
                 fontsize=t.font_size,
                 fontname=t_font,
                 color=color,
