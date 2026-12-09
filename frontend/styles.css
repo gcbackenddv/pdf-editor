@@ -741,9 +741,11 @@ html, body {
 }
 
 #signature-pad {
+  touch-action: none;
+  user-select: none;
   width: 100%;
   background: #f9fafb;
-  border: 1px solid var(--border);
+  outline: 1px solid var(--border);
   border-radius: 8px;
   cursor: crosshair;
   display: block;
@@ -774,8 +776,31 @@ html, body {
   display: none !important;
 }
 
+@media (min-width: 901px) {
+  .bottom-dock,
+  .format-dock {
+    width: max-content;
+    max-width: 100%;
+    align-self: center;
+  }
+
+  .bottom-dock {
+    order: 1;
+  }
+
+  .bottom-dock,
+  .format-mainrow,
+  .format-subrow {
+    justify-content: safe center;
+  }
+}
+
 /* Mobile / Tablet */
 @media (max-width: 900px) {
+  .bottom-dock.editing-text {
+    display: none;
+  }
+
   .desktop-only {
     display: none !important;
   }
@@ -799,4 +824,62 @@ html, body {
   .canvas-viewport {
     padding: 10px 8px 76px;
   }
+}
+
+.resize-grip {
+  position: absolute;
+  z-index: 4;
+  width: 16px;
+  height: 16px;
+  transform: translate(-50%, -50%);
+  touch-action: none;
+  user-select: none;
+  cursor: nwse-resize;
+}
+
+@media (any-pointer: coarse) {
+  .resize-grip {
+    width: 44px;
+    height: 44px;
+  }
+
+  .resize-grip::after {
+    content: "";
+    position: absolute;
+    inset: 15px;
+    background: #38bdf8;
+    border: 2px solid white;
+    border-radius: 50%;
+  }
+}
+
+.item-touch-target {
+  position: absolute;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (any-pointer: coarse) {
+  .resize-grip {
+    transform: translate(-10px, -10px);
+  }
+  .resize-grip::after {
+    inset: 3px auto auto 3px;
+    width: 14px;
+    height: 14px;
+  }
+}
+
+.shape-options, .shape-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.shape-options {
+  justify-content: center;
+  gap: 16px;
+  padding: 6px;
+  background: var(--surface);
+  font-size: 14px;
 }
