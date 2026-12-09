@@ -140,6 +140,8 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
         for idx, page in enumerate(doc):
             pw = page.rect.width or 1.0
             ph = page.rect.height or 1.0
+            px0 = page.rect.x0
+            py0 = page.rect.y0
             for xref, ext, _, name, *_ in page.get_fonts():
                 key = name.split("+")[-1]
                 if ext in {"ttf", "otf"} and key not in fonts:
@@ -149,12 +151,12 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                             fonts[face] = base64.b64encode(data).decode("ascii")
             raw_dict = page.get_text("dict")
             paragraphs_out = []
+            raw_lines = []
 
             for block in raw_dict.get("blocks", []):
                 if block.get("type") != 0:
                     continue
 
-                raw_lines = []
                 for line in block.get("lines", []):
                     spans = line.get("spans", [])
                     text = "".join(sp.get("text", "") for sp in spans).strip()
@@ -200,21 +202,22 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                         }
                     )
 
-                if not raw_lines:
-                    continue
-
-                # Group consecutive lines within the block into paragraphs when style & spacing match
+            if raw_lines:
+                # Group consecutive lines into paragraphs when style, alignment & spacing match
                 groups: list[list[dict]] = [[raw_lines[0]]]
                 for ln in raw_lines[1:]:
+                    first = groups[-1][0]
                     prev = groups[-1][-1]
                     line_h = max(1.0, prev["y1"] - prev["y0"])
                     v_gap = ln["y0"] - prev["y1"]
-                    same_style = (
-                        abs(ln["font_size"] - prev["font_size"]) <= 0.8
-                        and ln["color"] == prev["color"]
-                    )
-                    same_col = abs(ln["x0"] - groups[-1][0]["x0"]) <= 20.0
-                    tight_spacing = -line_h * 0.25 <= v_gap <= line_h * 0.65
+                    same_style = abs(ln["font_size"] - prev["font_size"]) <= 1.0
+                    h_overlap = min(ln["x1"], prev["x1"]) > max(ln["x0"], prev["x0"])
+                    same_left = abs(ln["x0"] - first["x0"]) <= 20.0
+                    same_center = abs((ln["x0"] + ln["x1"]) / 2 - (first["x0"] + first["x1"]) / 2) <= 20.0
+                    same_right = abs(ln["x1"] - first["x1"]) <= 20.0
+                    first_indent = len(groups[-1]) == 1 and 0 <= (first["x0"] - ln["x0"]) <= line_h * 3.0
+                    same_col = h_overlap and (same_left or same_center or same_right or first_indent)
+                    tight_spacing = -line_h * 0.35 <= v_gap <= line_h * 0.85
                     if same_style and same_col and tight_spacing:
                         groups[-1].append(ln)
                     else:
@@ -235,8 +238,8 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                         {
                             "text": joined_text,
                             "runs": merged_runs,
-                            "x": max(0.0, min(1.0, gx0 / pw)),
-                            "y": max(0.0, min(1.0, gy0 / ph)),
+                            "x": max(0.0, min(1.0, (gx0 - px0) / pw)),
+                            "y": max(0.0, min(1.0, (gy0 - py0) / ph)),
                             "width": max(0.01, min(1.0, (gx1 - gx0) / pw)),
                             "height": max(0.01, min(1.0, (gy1 - gy0) / ph)),
                             "font_size": grp[0]["font_size"],
@@ -309,10 +312,10 @@ def _runs_to_html(runs: list, aliases=None, alignment="left") -> str:
 def _to_pdf_rect(page: fitz.Page, x: float, y: float, w: float, h: float) -> fitz.Rect:
     pw = page.rect.width
     ph = page.rect.height
-    x0 = x * pw
-    y0 = y * ph
-    x1 = (x + w) * pw
-    y1 = (y + h) * ph
+    x0 = page.rect.x0 + x * pw
+    y0 = page.rect.y0 + y * ph
+    x1 = page.rect.x0 + (x + w) * pw
+    y1 = page.rect.y0 + (y + h) * ph
     return fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
 
