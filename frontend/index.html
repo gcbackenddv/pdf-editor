@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=17" />
+  <link rel="stylesheet" href="/styles.css?v=21" />
 </head>
 <body>
   <div class="app-shell">
@@ -98,6 +98,11 @@
     </div>
 
     <!-- Bottom Tool Dock (matches reference image 4) -->
+    <div id="shape-options" class="shape-options hidden">
+      <label>Border <input id="shape-border" type="color" value="#2563eb"></label>
+      <label id="shape-fill-label">Fill <input id="shape-fill" type="color" value="#bfdbfe"></label>
+      <label id="shape-clear-label"><input id="shape-transparent" type="checkbox" checked> No fill</label>
+    </div>
     <nav class="bottom-dock" id="tools-bar">
       <button class="dock-btn" data-tool="editText" title="Edit or Move existing text">
         <span class="dock-icon">T<sub>T</sub></span>
@@ -164,6 +169,7 @@
         <button type="button" class="fmt-circle active" data-tab="weight" title="Font Weight & Family">Tt</button>
         <button type="button" class="fmt-circle" data-tab="size" title="Font Size">Aa</button>
         <button type="button" class="fmt-circle" data-tab="color" title="Text Color">A≡</button>
+        <button type="button" class="fmt-circle" data-tab="align" title="Text alignment" aria-label="Text alignment">☰</button>
         <label class="fmt-color-ring" title="Custom Color">
           <input id="fmt-color-input" type="color" value="#111827" />
         </label>
@@ -208,6 +214,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=17"></script>
+  <script type="module" src="/app.js?v=21"></script>
 </body>
 </html>
