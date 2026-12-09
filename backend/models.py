@@ -17,6 +17,7 @@ class PageOp(BaseModel):
 
 
 class TextRun(BaseModel):
+    source_font: str | None = None
     text: str
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
@@ -27,6 +28,7 @@ class TextRun(BaseModel):
 
 
 class TextOp(BaseModel):
+    alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
@@ -84,6 +86,7 @@ class RedactOp(BaseModel):
 
 
 class TextReplaceOp(BaseModel):
+    alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
     orig_x: float = Field(ge=0.0, le=1.0)
     orig_y: float = Field(ge=0.0, le=1.0)
