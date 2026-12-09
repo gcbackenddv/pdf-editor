@@ -800,9 +800,10 @@ function fontFamilyCss(family, sourceFont) {
   return "Helvetica, Arial, sans-serif";
 }
 
-function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null) {
+function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null, fontWeight = null) {
   const pxFont = fontSize * 1.35 * state.zoom;
-  const style = `${italic ? "italic " : ""}${bold ? "bold " : ""}`;
+  const weight = Number(fontWeight) || (bold ? 700 : 400);
+  const style = `${italic ? "italic " : ""}${weight !== 400 ? `${weight} ` : ""}`;
   return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family, sourceFont)}` };
 }
 
@@ -820,6 +821,13 @@ function rgbCssToHex(rgb) {
   );
 }
 
+function bgCssToHex(bg) {
+  if (!bg || bg === "transparent" || bg === "none") return null;
+  const rgba = bg.match(/^rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgba && rgba[1] !== undefined && Number(rgba[1]) === 0) return null;
+  return rgbCssToHex(bg);
+}
+
 function extractRunsFromEditor(editor, baseFmt) {
   const runs = [];
   const walk = (node, cur) => {
@@ -834,19 +842,18 @@ function extractRunsFromEditor(editor, baseFmt) {
     }
     const st = node.style || {};
     const ds = node.dataset || {};
+    const nextWeight =
+      node.tagName === "B" || node.tagName === "STRONG" || st.fontWeight === "bold"
+        ? 700
+        : st.fontWeight === "normal"
+          ? 400
+          : Number(st.fontWeight) || cur.fontWeight || (cur.bold ? 700 : 400);
     const next = {
       sourceFont: ds.sourceFont ?? cur.sourceFont,
       fontSize: ds.ptSize ? Number(ds.ptSize) : cur.fontSize,
       fontFamily: ds.fontFamily || cur.fontFamily,
-      bold:
-        node.tagName === "B" ||
-        node.tagName === "STRONG" ||
-        st.fontWeight === "bold" ||
-        Number(st.fontWeight) >= 600
-          ? true
-          : st.fontWeight === "normal"
-            ? false
-            : cur.bold,
+      fontWeight: nextWeight,
+      bold: nextWeight >= 600,
       italic:
         node.tagName === "I" ||
         node.tagName === "EM" ||
@@ -863,6 +870,7 @@ function extractRunsFromEditor(editor, baseFmt) {
             ? false
             : cur.underline,
       color: st.color ? rgbCssToHex(st.color) : cur.color,
+      bgColor: st.backgroundColor ? bgCssToHex(st.backgroundColor) : cur.bgColor,
     };
     const isBlock = node !== editor && (node.tagName === "DIV" || node.tagName === "P");
     if (isBlock && runs.length > 0 && !runs[runs.length - 1].text.endsWith("\n")) {
@@ -880,7 +888,9 @@ function extractRunsFromEditor(editor, baseFmt) {
     if (
       prev &&
       prev.color === r.color &&
+      prev.bgColor === r.bgColor &&
       prev.bold === r.bold &&
+      (prev.fontWeight || (prev.bold ? 700 : 400)) === (r.fontWeight || (r.bold ? 700 : 400)) &&
       prev.italic === r.italic &&
       prev.underline === r.underline &&
       Math.abs(prev.fontSize - r.fontSize) < 0.2 &&
@@ -908,10 +918,12 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     sourceFont: styleOpts.runs?.[0]?.source_font || styleOpts.runs?.[0]?.sourceFont,
     fontSize: Number(fontSize) || 14,
     fontFamily: styleOpts.fontFamily || "sans",
-    bold: !!styleOpts.bold,
+    fontWeight: Number(styleOpts.fontWeight) || (styleOpts.bold ? 700 : 400),
+    bold: !!(styleOpts.bold || Number(styleOpts.fontWeight) >= 600),
     italic: !!styleOpts.italic,
     underline: !!styleOpts.underline,
     color: styleOpts.color || "#111827",
+    bgColor: styleOpts.bgColor || null,
   };
   const initialRuns = Array.isArray(styleOpts.runs) && styleOpts.runs.length
     ? styleOpts.runs.map((r) => ({
@@ -919,10 +931,12 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         text: r.text || "",
         fontSize: Number(r.font_size ?? r.fontSize ?? fmt.fontSize),
         fontFamily: r.font_family ?? r.fontFamily ?? fmt.fontFamily,
-        bold: !!(r.bold ?? fmt.bold),
+        fontWeight: Number(r.font_weight ?? r.fontWeight ?? (r.bold ? 700 : fmt.fontWeight)),
+        bold: !!(r.bold ?? (Number(r.font_weight ?? r.fontWeight) >= 600) ?? fmt.bold),
         italic: !!(r.italic ?? fmt.italic),
         underline: !!(r.underline ?? fmt.underline),
         color: r.color || fmt.color,
+        bgColor: r.bg_color ?? r.bgColor ?? fmt.bgColor ?? null,
       }))
     : [{ ...fmt, text: initialText || "" }];
 
@@ -953,7 +967,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const g = parseInt(hex.slice(2, 4), 16) || 0;
   const b = parseInt(hex.slice(4, 6), 16) || 0;
   const isLightText = (0.299 * r + 0.587 * g + 0.114 * b) > 170;
-  editor.style.background = isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
+  const defaultEditorBg = isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
+  editor.style.background = fmt.bgColor || defaultEditorBg;
 
   for (const run of initialRuns) {
     const sp = document.createElement("span");
@@ -963,7 +978,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     sp.dataset.ptSize = String(run.fontSize);
     sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
     sp.style.color = run.color;
-    sp.style.fontWeight = run.bold ? "bold" : "normal";
+    if (run.bgColor) sp.style.backgroundColor = run.bgColor;
+    sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
     sp.style.fontStyle = run.italic ? "italic" : "normal";
     sp.style.textDecoration = run.underline ? "underline" : "none";
     const runPx = run.fontSize * 1.35 * state.zoom;
@@ -990,7 +1006,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         sp.dataset.ptSize = String(fmt.fontSize);
         sp.dataset.fontFamily = fmt.fontFamily;
         sp.style.color = fmt.color;
-        sp.style.fontWeight = fmt.bold ? "bold" : "normal";
+        if (fmt.bgColor) sp.style.backgroundColor = fmt.bgColor;
+        sp.style.fontWeight = String(fmt.fontWeight || (fmt.bold ? 700 : 400));
         sp.style.fontStyle = fmt.italic ? "italic" : "normal";
         sp.style.textDecoration = fmt.underline ? "underline" : "none";
         editor.replaceChild(sp, child);
@@ -1032,22 +1049,23 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     formatSubrow.innerHTML = "";
     if (activeTab === "weight") {
       const weights = [
-        { label: "w400", bold: false },
-        { label: "w600", bold: true },
-        { label: "w700", bold: true },
-        { label: "w800", bold: true },
+        { label: "w400", weight: 400 },
+        { label: "w600", weight: 600 },
+        { label: "w700", weight: 700 },
+        { label: "w800", weight: 800 },
       ];
       weights.forEach((w) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sub-pill";
         btn.textContent = w.label;
-        btn.classList.toggle("active", w.label === (fmt.bold ? "w700" : "w400"));
+        btn.classList.toggle("active", fmt.fontWeight === w.weight);
         btn.addEventListener("pointerdown", (e) => e.preventDefault());
         btn.addEventListener("click", () => {
-          fmt.bold = w.bold;
+          fmt.fontWeight = w.weight;
+          fmt.bold = w.weight >= 600;
           fmtBoldBtn.classList.toggle("active", fmt.bold);
-          applyStyleToSelection("fontWeight", fmt.bold ? "bold" : "normal");
+          applyStyleToSelection("fontWeight", String(w.weight));
           renderFormatSubrow();
         });
         formatSubrow.appendChild(btn);
@@ -1121,6 +1139,36 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         });
         formatSubrow.appendChild(sw);
       });
+    } else if (activeTab === "bg") {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "sub-pill";
+      clearBtn.textContent = "None";
+      clearBtn.classList.toggle("active", !fmt.bgColor);
+      clearBtn.addEventListener("pointerdown", (e) => e.preventDefault());
+      clearBtn.addEventListener("click", () => {
+        fmt.bgColor = null;
+        applyStyleToSelection("backgroundColor", "transparent");
+        editor.style.background = defaultEditorBg;
+        renderFormatSubrow();
+      });
+      formatSubrow.appendChild(clearBtn);
+
+      ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa", "#e5e7eb", "#111827", "#ffffff"].forEach((col) => {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        sw.className = "sub-swatch";
+        sw.style.background = col;
+        sw.classList.toggle("active", !!fmt.bgColor && fmt.bgColor.toLowerCase() === col.toLowerCase());
+        sw.addEventListener("pointerdown", (e) => e.preventDefault());
+        sw.addEventListener("click", () => {
+          fmt.bgColor = col;
+          fmtColorInput.value = col;
+          applyStyleToSelection("backgroundColor", col);
+          renderFormatSubrow();
+        });
+        formatSubrow.appendChild(sw);
+      });
     }
   };
 
@@ -1146,12 +1194,15 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (!c) return;
     activeTab = c.dataset.tab;
     textFormatDock.querySelectorAll(".fmt-circle").forEach((b) => b.classList.toggle("active", b === c));
+    fmtColorInput.value = activeTab === "bg" ? (fmt.bgColor || "#fef08a") : fmt.color;
     renderFormatSubrow();
   };
   const onBold = () => {
     fmt.bold = !fmt.bold;
+    fmt.fontWeight = fmt.bold ? 700 : 400;
     fmtBoldBtn.classList.toggle("active", fmt.bold);
-    applyStyleToSelection("fontWeight", fmt.bold ? "bold" : "normal");
+    applyStyleToSelection("fontWeight", String(fmt.fontWeight));
+    if (activeTab === "weight") renderFormatSubrow();
   };
   const onItalic = () => {
     fmt.italic = !fmt.italic;
@@ -1164,6 +1215,12 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     applyStyleToSelection("textDecoration", fmt.underline ? "underline" : "none");
   };
   const onColorInput = () => {
+    if (activeTab === "bg") {
+      fmt.bgColor = fmtColorInput.value;
+      applyStyleToSelection("backgroundColor", fmt.bgColor);
+      renderFormatSubrow();
+      return;
+    }
     fmt.color = fmtColorInput.value;
     applyStyleToSelection("color", fmt.color);
   };
@@ -1332,10 +1389,12 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
         text: fallback.text || "",
         fontSize: fallback.fontSize || 12,
         fontFamily: fallback.fontFamily || "sans",
+        fontWeight: fallback.fontWeight || (fallback.bold ? 700 : 400),
         bold: !!fallback.bold,
         italic: !!fallback.italic,
         underline: !!fallback.underline,
         color: fallback.color || "#111827",
+        bgColor: fallback.bgColor || null,
       }];
 
   const tokens = [];
@@ -1360,6 +1419,10 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
     let height = (fallback.fontSize || 12) * 1.35 * state.zoom;
     for (const token of line) {
       ctx.font = token.css;
+      if (token.bgColor && !fallback.bgColor) {
+        ctx.fillStyle = token.bgColor;
+        ctx.fillRect(x, y, token.width, Math.max(height, token.pxFont) * 1.15);
+      }
       ctx.fillStyle = token.color || "#111827";
       ctx.fillText(token.text, x, y);
       if (token.underline) ctx.fillRect(x, y + token.pxFont, token.width, Math.max(1, token.pxFont * 0.07));
@@ -1373,7 +1436,7 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
   }
   for (const token of tokens) {
     if (token.text === "\n") { paint(false); continue; }
-    const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font);
+    const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font, token.fontWeight || token.font_weight);
     ctx.font = font.css;
     const advance = ctx.measureText(token.text).width;
     if (maxWidthPx && line.length && token.text.trim() && width + advance > maxWidthPx) paint(true);
@@ -1486,15 +1549,21 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     } else if (item.kind === "textReplace") {
       ctx.globalAlpha = 1.0;
       if (item.newText.trim() || (item.runs && item.runs.length)) {
+        if (item.bgColor) {
+          ctx.fillStyle = item.bgColor;
+          ctx.fillRect(item.x * w, item.y * h, (item.width || item.origWidth) * w, (item.height || item.origHeight) * h);
+        }
         drawRichRuns(ctx, item.runs, item.x * w, item.y * h, (item.width || item.origWidth) * w, {
           alignment: item.alignment,
           text: item.newText,
           fontSize: item.fontSize,
           fontFamily: item.fontFamily,
+          fontWeight: item.fontWeight || (item.bold ? 700 : 400),
           bold: item.bold,
           italic: item.italic,
           underline: item.underline,
           color: item.color,
+          bgColor: item.bgColor || null,
         });
       }
     } else if (item.kind === "draw") {
@@ -1538,15 +1607,21 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.lineWidth = 1.5;
       ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
     } else if (item.kind === "text") {
+      if (item.bgColor) {
+        ctx.fillStyle = item.bgColor;
+        ctx.fillRect(item.x * w, item.y * h, item.width * w, item.height * h);
+      }
       drawRichRuns(ctx, item.runs, item.x * w, item.y * h, item.width * w, {
         alignment: item.alignment,
         text: item.text,
         fontSize: item.fontSize,
         fontFamily: item.fontFamily,
+        fontWeight: item.fontWeight || (item.bold ? 700 : 400),
         bold: item.bold,
         italic: item.italic,
         underline: item.underline,
         color: item.color,
+        bgColor: item.bgColor || null,
       });
     } else if (item.kind === "image") {
       if (!(item._img instanceof HTMLImageElement)) {
@@ -1745,7 +1820,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       const styleObj = {
         alignment: hit.alignment,
         color: hit.color,
+        bgColor: hit.bgColor || null,
         fontFamily: hit.fontFamily || "sans",
+        fontWeight: hit.fontWeight || (hit.bold ? 700 : 400),
         bold: !!hit.bold,
         italic: !!hit.italic,
         underline: !!hit.underline,
@@ -1760,10 +1837,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         hit.runs = fmt.runs || [];
         hit.fontSize = fmt.fontSize;
         hit.fontFamily = fmt.fontFamily;
+        hit.fontWeight = fmt.fontWeight;
         hit.bold = fmt.bold;
         hit.italic = fmt.italic;
         hit.underline = fmt.underline;
         hit.color = fmt.color;
+        hit.bgColor = fmt.bgColor || null;
         hit.width = fmt.width || measured.width;
         hit.height = measured.height;
         drawOverlay(canvas, pageIdx);
@@ -1772,7 +1851,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       const styleObj = {
         alignment: hit.alignment,
         color: hit.color,
+        bgColor: hit.bgColor || null,
         fontFamily: hit.fontFamily || "sans",
+        fontWeight: hit.fontWeight || (hit.bold ? 700 : 400),
         bold: !!hit.bold,
         italic: !!hit.italic,
         underline: !!hit.underline,
@@ -1788,10 +1869,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         hit.runs = fmt.runs || [];
         hit.fontSize = fmt.fontSize;
         hit.fontFamily = fmt.fontFamily;
+        hit.fontWeight = fmt.fontWeight;
         hit.bold = fmt.bold;
         hit.italic = fmt.italic;
         hit.underline = fmt.underline;
         hit.color = fmt.color;
+        hit.bgColor = fmt.bgColor || null;
         hit.width = fmt.width || (wrapW ? Math.max(hit.origWidth, measured.width) : measured.width);
         hit.height = measured.height;
         drawOverlay(canvas, pageIdx);
@@ -1831,10 +1914,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
             runs: fmt.runs || [],
             fontSize: fmt.fontSize,
             fontFamily: fmt.fontFamily,
+            fontWeight: fmt.fontWeight,
             bold: fmt.bold,
             italic: fmt.italic,
             underline: fmt.underline,
             color: fmt.color,
+            bgColor: fmt.bgColor || null,
           });
           state.selectedId = id;
           syncHistoryButtons();
@@ -1941,7 +2026,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       const styleObj = {
         alignment: hitReplaced.alignment,
         color: hitReplaced.color,
+        bgColor: hitReplaced.bgColor || null,
         fontFamily: hitReplaced.fontFamily || "sans",
+        fontWeight: hitReplaced.fontWeight || (hitReplaced.bold ? 700 : 400),
         bold: !!hitReplaced.bold,
         italic: !!hitReplaced.italic,
         underline: !!hitReplaced.underline,
@@ -1963,7 +2050,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           hitReplaced.alignment = fmt.alignment;
           hitReplaced.runs = fmt.runs || [];
           hitReplaced.fontSize = fmt.fontSize;
+          hitReplaced.fontFamily = fmt.fontFamily;
           hitReplaced.color = fmt.color;
+          hitReplaced.bgColor = fmt.bgColor || null;
+          hitReplaced.fontWeight = fmt.fontWeight;
           hitReplaced.bold = fmt.bold;
           hitReplaced.italic = fmt.italic;
           hitReplaced.underline = fmt.underline;
@@ -2010,10 +2100,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
+          fontWeight: fmt.fontWeight,
           bold: fmt.bold,
           italic: fmt.italic,
           underline: fmt.underline,
           color: fmt.color,
+          bgColor: fmt.bgColor || null,
         });
         state.selectedId = id;
         syncHistoryButtons();
@@ -2098,10 +2190,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
+          fontWeight: fmt.fontWeight,
           bold: fmt.bold,
           italic: fmt.italic,
           underline: fmt.underline,
           color: fmt.color,
+          bgColor: fmt.bgColor || null,
           opacity: 1.0,
         });
         state.selectedId = id;
@@ -2490,10 +2584,12 @@ function serializeRun(r) {
     source_font: r.sourceFont ?? r.source_font ?? null,
     font_size: Number(r.fontSize ?? r.font_size ?? 12),
     font_family: r.fontFamily || r.font_family || "sans",
-    bold: !!r.bold,
+    font_weight: Number(r.fontWeight ?? r.font_weight ?? (r.bold ? 700 : 400)),
+    bold: !!(r.bold || Number(r.fontWeight ?? r.font_weight) >= 600),
     italic: !!r.italic,
     underline: !!r.underline,
     color: r.color || "#111827",
+    bg_color: r.bgColor ?? r.bg_color ?? null,
   };
 }
 
@@ -2543,10 +2639,12 @@ exportBtn.addEventListener("click", async () => {
           alignment: it.alignment || "left",
           font_size: it.fontSize,
           font_family: it.fontFamily || "sans",
+          font_weight: it.fontWeight || (it.bold ? 700 : 400),
           bold: !!it.bold,
           italic: !!it.italic,
           underline: !!it.underline,
           color: it.color,
+          bg_color: it.bgColor || null,
           opacity: it.opacity ?? 1.0,
         })),
       text_replacements: state.items
@@ -2566,10 +2664,12 @@ exportBtn.addEventListener("click", async () => {
           alignment: it.alignment || "left",
           font_size: it.fontSize,
           font_family: it.fontFamily || "sans",
+          font_weight: it.fontWeight || (it.bold ? 700 : 400),
           bold: !!it.bold,
           italic: !!it.italic,
           underline: !!it.underline,
           color: it.color,
+          bg_color: it.bgColor || null,
         })),
       text_markups: state.items
         .filter((it) => it.kind === "markup")
