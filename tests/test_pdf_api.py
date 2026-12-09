@@ -420,3 +420,25 @@ def test_numeric_font_weight():
             if "ExtraBold" in s.get("text", "")
         ]
         assert spans and "Bold" in spans[0]["font"]
+
+
+def test_extract_paragraphs_centered_and_indented():
+    with fitz.open() as doc:
+        page = doc.new_page(width=400, height=300)
+        # Indented first line + regular second line
+        page.insert_text((70, 50), "First indented line of paragraph", fontsize=12)
+        page.insert_text((45, 68), "Second line aligned to left margin", fontsize=12)
+        # Centered two-line paragraph with different line color
+        page.insert_text((130, 140), "Centered heading line", fontsize=12, color=(0, 0, 1))
+        page.insert_text((110, 158), "Wider centered second line here", fontsize=12, color=(0, 0, 0))
+        raw = doc.tobytes()
+
+    files = {"file": ("para.pdf", raw, "application/pdf")}
+    res = client.post("/api/pdf/text-blocks", files=files)
+    assert res.status_code == 200
+    lines = res.json()["pages"][0]["lines"]
+    assert len(lines) == 2
+    assert "First indented line" in lines[0]["text"]
+    assert "Second line aligned" in lines[0]["text"]
+    assert "Centered heading line" in lines[1]["text"]
+    assert "Wider centered second line" in lines[1]["text"]
