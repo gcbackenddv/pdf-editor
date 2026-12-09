@@ -308,3 +308,115 @@ def test_text_replacement_preserves_colored_background():
     with fitz.open(stream=export.content) as doc:
         assert doc[0].get_pixmap().pixel(*sample) == original_color
         assert doc[0].get_text().strip() == "Edited"
+
+
+def test_text_background_color():
+    with fitz.open() as doc:
+        doc.new_page(width=300, height=200)
+        raw = doc.tobytes()
+
+    files = {"file": ("bg.pdf", raw, "application/pdf")}
+    ops = {
+        "texts": [
+            {
+                "page_index": 0,
+                "x": 0.1,
+                "y": 0.2,
+                "width": 0.4,
+                "height": 0.1,
+                "text": "BoxBg",
+                "font_size": 14,
+                "color": "#111827",
+                "bg_color": "#fef08a",
+            },
+            {
+                "page_index": 0,
+                "x": 0.1,
+                "y": 0.5,
+                "width": 0.5,
+                "height": 0.1,
+                "text": "RunBg",
+                "runs": [
+                    {
+                        "text": "RunBg",
+                        "font_size": 14,
+                        "color": "#111827",
+                        "bg_color": "#bfdbfe",
+                    }
+                ],
+                "font_size": 14,
+                "color": "#111827",
+            },
+        ]
+    }
+    res = client.post("/api/pdf/apply", files=files, data={"operations": json.dumps(ops)})
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as out_doc:
+        page = out_doc[0]
+        pix = page.get_pixmap()
+        # Top-right corner of the first box (30..150, 40..68) has yellow background #fef08a -> (254, 240, 138)
+        assert pix.pixel(145, 45) == (254, 240, 138)
+        # Second box text has blue run background #bfdbfe -> (191, 219, 254)
+        assert (191, 219, 254) in [pix.pixel(x, 108) for x in range(30, 90)]
+        txt = page.get_text()
+        assert "BoxBg" in txt
+        assert "RunBg" in txt
+
+
+def test_numeric_font_weight():
+    with fitz.open() as doc:
+        doc.new_page(width=300, height=200)
+        raw = doc.tobytes()
+
+    files = {"file": ("weight.pdf", raw, "application/pdf")}
+    ops = {
+        "texts": [
+            {
+                "page_index": 0,
+                "x": 0.1,
+                "y": 0.2,
+                "width": 0.5,
+                "height": 0.1,
+                "text": "SemiBold",
+                "runs": [
+                    {
+                        "text": "SemiBold",
+                        "font_size": 14,
+                        "font_weight": 600,
+                        "bold": True,
+                        "color": "#111827",
+                    }
+                ],
+                "font_size": 14,
+                "font_weight": 600,
+                "bold": True,
+            },
+            {
+                "page_index": 0,
+                "x": 0.1,
+                "y": 0.5,
+                "width": 0.5,
+                "height": 0.1,
+                "text": "ExtraBold",
+                "font_size": 14,
+                "font_weight": 800,
+                "bold": False,
+                "color": "#111827",
+            },
+        ]
+    }
+    res = client.post("/api/pdf/apply", files=files, data={"operations": json.dumps(ops)})
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as out_doc:
+        txt = out_doc[0].get_text()
+        assert "SemiBold" in txt
+        assert "ExtraBold" in txt
+        # Verify ExtraBold (font_weight=800, bold=False) used a bold Base14 font
+        spans = [
+            s
+            for b in out_doc[0].get_text("dict")["blocks"]
+            for l in b.get("lines", [])
+            for s in l.get("spans", [])
+            if "ExtraBold" in s.get("text", "")
+        ]
+        assert spans and "Bold" in spans[0]["font"]
