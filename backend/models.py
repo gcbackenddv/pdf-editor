@@ -22,9 +22,11 @@ class TextRun(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
+    font_weight: int | None = Field(ge=100, le=900, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
+    bg_color: str | None = None
 
 
 class TextOp(BaseModel):
@@ -39,9 +41,11 @@ class TextOp(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=16.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
+    font_weight: int | None = Field(ge=100, le=900, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
+    bg_color: str | None = None
     opacity: float = Field(ge=0.05, le=1.0, default=1.0)
 
 
@@ -101,9 +105,11 @@ class TextReplaceOp(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
+    font_weight: int | None = Field(ge=100, le=900, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
+    bg_color: str | None = None
     bg_color: str = "#ffffff"
 
 
