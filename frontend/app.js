@@ -1763,22 +1763,26 @@ function hitResizeHandle(item, nx, ny) {
 function findExistingTextLine(pageIdx, nx, ny, touchPad = 0) {
   const lines = state.textLinesByPage[pageIdx] || [];
   let best = null;
+  let bestExact = false;
   let bestDist = Infinity;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (findReplacedItemForLine(pageIdx, ln)) continue;
-    if (
-      nx >= ln.x - touchPad &&
-      nx <= ln.x + ln.width + touchPad &&
-      ny >= ln.y - touchPad &&
-      ny <= ln.y + ln.height + touchPad
-    ) {
-      const cy = ln.y + ln.height / 2;
-      const dist = Math.abs(ny - cy);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = { line: ln, index: i };
-      }
+    const exact = nx >= ln.x && nx <= ln.x + ln.width && ny >= ln.y && ny <= ln.y + ln.height;
+    const padded =
+      exact ||
+      (nx >= ln.x - touchPad &&
+        nx <= ln.x + ln.width + touchPad &&
+        ny >= ln.y - touchPad &&
+        ny <= ln.y + ln.height + touchPad);
+    if (!padded) continue;
+    const cx = ln.x + ln.width / 2;
+    const cy = ln.y + ln.height / 2;
+    const dist = Math.hypot(nx - cx, ny - cy);
+    if ((exact && !bestExact) || (exact === bestExact && dist < bestDist)) {
+      bestExact = exact;
+      bestDist = dist;
+      best = { line: ln, index: i };
     }
   }
   return best;
@@ -1880,7 +1884,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         drawOverlay(canvas, pageIdx);
       }, () => deleteSelectedItem());
     } else {
-      const touchPad = e.pointerType === "touch" ? 0.015 : 0.002;
+      const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       if (found) {
         const ln = found.line;
@@ -2066,7 +2070,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       return;
     }
 
-    const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.015 : 0.002;
+    const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.02 : 0.008;
     const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
     if (found) {
       const ln = found.line;
@@ -2138,7 +2142,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         return;
       }
 
-      const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.015 : 0.002;
+      const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       if (found) {
         const ln = found.line;
@@ -2340,7 +2344,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       }
 
       const hitReplaced = hitTest(pageIdx, nx, ny);
-      const touchPad = e.pointerType === "touch" ? 0.015 : 0.002;
+      const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       const nextKey = found ? `${pageIdx}:${found.index}` : null;
       canvas.style.cursor = (hitReplaced?.kind === "textReplace" || found) ? "grab" : "default";
