@@ -904,6 +904,52 @@ function extractRunsFromEditor(editor, baseFmt) {
   return merged;
 }
 
+const LIST_PREFIX_RE = /^(?:[•◦▪✓]\s+|\d+\.\s+|[a-z]+\.\s+|[A-Z]+\.\s+|[ivxlcdm]+\.\s+)/;
+
+function formatNumberPrefix(style, index) {
+  const n = index + 1;
+  if (style === "lower-alpha") return `${String.fromCharCode(97 + ((n - 1) % 26))}. `;
+  if (style === "upper-alpha") return `${String.fromCharCode(65 + ((n - 1) % 26))}. `;
+  if (style === "lower-roman") {
+    const vals = [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
+    let rem = n;
+    let res = "";
+    for (const [v, sym] of vals) {
+      while (rem >= v) { res += sym; rem -= v; }
+    }
+    return `${res}. `;
+  }
+  return `${n}. `;
+}
+
+function nextListPrefixForLine(lineText) {
+  const bullet = lineText.match(/^([•◦▪✓]\s+)/);
+  if (bullet) return bullet[1];
+  const num = lineText.match(/^(\d+)\.\s+/);
+  if (num) return `${Number(num[1]) + 1}. `;
+  const roman = lineText.match(/^([ivxlcdm]+)\.\s+/);
+  if (roman) {
+    const map = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
+    let total = 0;
+    const s = roman[1];
+    for (let i = 0; i < s.length; i++) {
+      const cur = map[s[i]] || 0;
+      const nxt = map[s[i + 1]] || 0;
+      total += cur < nxt ? -cur : cur;
+    }
+    return formatNumberPrefix("lower-roman", total);
+  }
+  const alpha = lineText.match(/^([a-zA-Z])\.\s+/);
+  if (alpha) {
+    const ch = alpha[1];
+    const isUpper = ch >= "A" && ch <= "Z";
+    const base = isUpper ? 65 : 97;
+    const idx = ch.charCodeAt(0) - base + 1;
+    return `${String.fromCharCode(base + (idx % 26))}. `;
+  }
+  return null;
+}
+
 let activeEditorSession = null;
 
 // Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
@@ -970,22 +1016,26 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const defaultEditorBg = isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
   editor.style.background = fmt.bgColor || defaultEditorBg;
 
-  for (const run of initialRuns) {
-    const sp = document.createElement("span");
-    sp.textContent = run.text;
-    sp.dataset.sourceFont = run.sourceFont || "";
-    sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont);
-    sp.dataset.ptSize = String(run.fontSize);
-    sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
-    sp.style.color = run.color;
-    if (run.bgColor) sp.style.backgroundColor = run.bgColor;
-    sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
-    sp.style.fontStyle = run.italic ? "italic" : "normal";
-    sp.style.textDecoration = run.underline ? "underline" : "none";
-    const runPx = run.fontSize * 1.35 * state.zoom;
-    sp.style.fontSize = `${runPx}px`;
-    editor.appendChild(sp);
-  }
+  const renderRunsToEditor = (runsList) => {
+    editor.innerHTML = "";
+    for (const run of runsList) {
+      const sp = document.createElement("span");
+      sp.textContent = run.text;
+      sp.dataset.sourceFont = run.sourceFont || "";
+      sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont);
+      sp.dataset.ptSize = String(run.fontSize);
+      sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
+      sp.style.color = run.color;
+      if (run.bgColor) sp.style.backgroundColor = run.bgColor;
+      sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
+      sp.style.fontStyle = run.italic ? "italic" : "normal";
+      sp.style.textDecoration = run.underline ? "underline" : "none";
+      const runPx = run.fontSize * 1.35 * state.zoom;
+      sp.style.fontSize = `${runPx}px`;
+      editor.appendChild(sp);
+    }
+  };
+  renderRunsToEditor(initialRuns);
 
   let savedRange = null;
   let activeTab = "weight";
@@ -1169,6 +1219,75 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         });
         formatSubrow.appendChild(sw);
       });
+    } else if (activeTab === "bullets" || activeTab === "numbers") {
+      const applyList = (mode, styleVal) => {
+        const curRuns = extractRunsFromEditor(editor, fmt);
+        // Split runs into lines preserving per-run formatting
+        const lines = [[]];
+        for (const r of curRuns) {
+          const parts = (r.text || "").split("\n");
+          parts.forEach((part, idx) => {
+            if (idx > 0) lines.push([]);
+            if (part) lines[lines.length - 1].push({ ...r, text: part });
+          });
+        }
+        const newRuns = [];
+        lines.forEach((lineRuns, lineIdx) => {
+          if (lineIdx > 0) newRuns.push({ ...(lineRuns[0] || fmt), text: "\n" });
+          const lineStr = lineRuns.map((lr) => lr.text).join("");
+          const match = lineStr.match(LIST_PREFIX_RE);
+          let stripped = lineRuns.map((lr) => ({ ...lr }));
+          if (match) {
+            let toRemove = match[0].length;
+            while (toRemove > 0 && stripped.length) {
+              if (stripped[0].text.length <= toRemove) {
+                toRemove -= stripped[0].text.length;
+                stripped.shift();
+              } else {
+                stripped[0].text = stripped[0].text.slice(toRemove);
+                toRemove = 0;
+              }
+            }
+          }
+          if (mode !== "none") {
+            const prefix = mode === "bullet" ? styleVal : formatNumberPrefix(styleVal, lineIdx);
+            const alreadySame = match && match[0] === prefix;
+            if (!alreadySame) {
+              const baseRun = stripped[0] || lineRuns[0] || { ...fmt };
+              stripped.unshift({ ...baseRun, text: prefix });
+            }
+          }
+          newRuns.push(...stripped);
+        });
+        renderRunsToEditor(newRuns.length ? newRuns : [{ ...fmt, text: mode === "bullet" ? styleVal : mode === "number" ? formatNumberPrefix(styleVal, 0) : "" }]);
+        editor.focus();
+      };
+
+      const options =
+        activeTab === "bullets"
+          ? [
+              { label: "• Bullet", mode: "bullet", val: "• " },
+              { label: "◦ Circle", mode: "bullet", val: "◦ " },
+              { label: "▪ Square", mode: "bullet", val: "▪ " },
+              { label: "✓ Check", mode: "bullet", val: "✓ " },
+              { label: "None", mode: "none", val: "" },
+            ]
+          : [
+              { label: "1. 2. 3.", mode: "number", val: "decimal" },
+              { label: "a. b. c.", mode: "number", val: "lower-alpha" },
+              { label: "A. B. C.", mode: "number", val: "upper-alpha" },
+              { label: "i. ii. iii.", mode: "number", val: "lower-roman" },
+              { label: "None", mode: "none", val: "" },
+            ];
+      options.forEach((opt) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sub-pill";
+        btn.textContent = opt.label;
+        btn.addEventListener("pointerdown", (e) => e.preventDefault());
+        btn.addEventListener("click", () => applyList(opt.mode, opt.val));
+        formatSubrow.appendChild(btn);
+      });
     }
   };
 
@@ -1292,6 +1411,20 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (e.key === "Escape") {
       e.preventDefault();
       finish(false);
+    } else if (e.key === "Enter" && e.shiftKey) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+        const preRange = sel.getRangeAt(0).cloneRange();
+        preRange.selectNodeContents(editor);
+        preRange.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+        const beforeText = preRange.toString();
+        const curLine = beforeText.split("\n").pop() || "";
+        const nextPrefix = nextListPrefixForLine(curLine);
+        if (nextPrefix) {
+          e.preventDefault();
+          document.execCommand("insertText", false, "\n" + nextPrefix);
+        }
+      }
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       finish(true);
