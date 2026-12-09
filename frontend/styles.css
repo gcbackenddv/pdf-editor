@@ -877,9 +877,16 @@ html, body {
   gap: 6px;
 }
 .shape-options {
+  position: relative;
+  z-index: 45;
   justify-content: center;
   gap: 16px;
-  padding: 6px;
+  padding: 6px 12px;
   background: var(--surface);
+  border-top: 1px solid var(--border);
   font-size: 14px;
+}
+
+.app-shell:has(#shape-options:not(.hidden)) .page-pill-bar {
+  bottom: 118px;
 }
