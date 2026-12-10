@@ -38,12 +38,12 @@ def pdf_info(file: UploadFile = File(...)) -> dict:
 
 
 @app.post("/api/pdf/text-blocks")
-def pdf_text_blocks(file: UploadFile = File(...)) -> dict:
+def pdf_text_blocks(file: UploadFile = File(...), group_paragraphs: bool = True) -> dict:
     raw = file.file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty PDF file.")
     try:
-        return extract_text_lines(raw)
+        return extract_text_lines(raw, group_paragraphs=group_paragraphs)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid PDF: {exc}") from exc
 

@@ -442,3 +442,7 @@ def test_extract_paragraphs_centered_and_indented():
     assert "Second line aligned" in lines[0]["text"]
     assert "Centered heading line" in lines[1]["text"]
     assert "Wider centered second line" in lines[1]["text"]
+    assert lines[1]["text"] == "Centered heading line\nWider centered second line here"
+    assert "".join(run["text"] for run in lines[1]["runs"]) == lines[1]["text"]
+    assert lines[1]["runs"][0]["color"] == "#0000ff"
+    assert lines[1]["runs"][-1]["color"] == "#000000"

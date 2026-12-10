@@ -110,7 +110,6 @@ class TextReplaceOp(BaseModel):
     underline: bool = False
     color: str = "#111827"
     bg_color: str | None = None
-    bg_color: str = "#ffffff"
 
 
 class TextMarkupOp(BaseModel):

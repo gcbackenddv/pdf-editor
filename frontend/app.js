@@ -30,10 +30,10 @@ const state = {
 
 const appShell = document.querySelector(".app-shell");
 const pdfUpload = document.getElementById("pdf-upload");
+document.getElementById("choose-local-file").addEventListener("click", () => pdfUpload.click());
 const imageUpload = document.getElementById("image-upload");
 const fileNameEl = document.getElementById("file-name");
 const backBtn = document.getElementById("back-btn");
-const sampleBtn = document.getElementById("sample-btn");
 const emptyStateEl = document.getElementById("empty-state");
 const viewportEl = document.getElementById("viewport");
 const pagesContainer = document.getElementById("pages-container");
@@ -274,7 +274,6 @@ pageJumpInput.addEventListener("change", () => jumpToPageNumber(pageJumpInput.va
 prevPageBtn?.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) - 1));
 nextPageBtn?.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) + 1));
 
-sampleBtn?.addEventListener("click", () => pdfUpload.click());
 
 backBtn?.addEventListener("click", () => {
   if (activeEditorSession) {
@@ -396,11 +395,12 @@ sigUseBtn.addEventListener("click", () => {
 });
 
 // Load PDF
+let openRequest = 0;
 pdfUpload.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
-    await loadPdfFile(file);
+    await loadPdfFile(file, ++openRequest);
   } catch (err) {
     console.error("Failed to open PDF:", err);
     showToast(`Failed to open PDF: ${err?.message || err}`, 5000);
@@ -438,13 +438,19 @@ async function fetchTextBlocks(file) {
   }
 }
 
-async function loadPdfFile(file) {
+async function loadPdfFile(file, requestId) {
+  const buffer = await file.arrayBuffer();
+  if (requestId !== openRequest) return;
+  const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
+  if (requestId !== openRequest) {
+    await doc.destroy();
+    return;
+  }
+  state.pdfDoc = doc;
   state.file = file;
   state.zoom = 1.0;
   zoomLabel.textContent = "100%";
   fileNameEl.textContent = file.name;
-  const buffer = await file.arrayBuffer();
-  state.pdfDoc = await pdfjsLib.getDocument({ data: buffer }).promise;
   state.pageOrder = Array.from({ length: state.pdfDoc.numPages }, (_, i) => i);
   state.rotations = {};
   state.deleted = new Set();
@@ -721,10 +727,16 @@ textSelectionMenu.addEventListener("click", (e) => {
     const minY = Math.min(...selData.rects.map((r) => r.y));
     const maxX = Math.max(...selData.rects.map((r) => r.x + r.width));
     const maxY = Math.max(...selData.rects.map((r) => r.y + r.height));
-    const source = findExistingTextLine(selData.pageIndex, minX + first.width / 2, minY + first.height / 2)?.line;
+    const lines = (state.textLinesByPage[selData.pageIndex] || []).filter(line =>
+      selData.rects.some(r => r.x < line.x + line.width && line.x < r.x + r.width &&
+        r.y < line.y + line.height && line.y < r.y + r.height));
+    const runs = selectedPdfRuns(lines, selData.text);
+    const source = runs[0] || lines[0];
     const estFontSize = source?.font_size || Math.max(10, Math.round((first.height * 600) * 0.72));
+    const style = { ...source, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX,
+      runs: runs.length ? runs : [{ ...source, text: selData.text }] };
 
-    spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, { ...source, fontFamily: source?.font_family, runs: [{ ...source?.runs?.[0], text: selData.text }] }, (val, fmt) => {
+    spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, style, (val, fmt) => {
       pushHistory();
       const id = uid();
       state.items.push({
@@ -742,7 +754,6 @@ textSelectionMenu.addEventListener("click", (e) => {
         height: Math.max(maxY - minY, 0.05),
         newText: val,
         fontSize: fmt.fontSize,
-        color: "#111827",
       });
       state.selectedId = id;
       syncHistoryButtons();
@@ -869,8 +880,8 @@ function extractRunsFromEditor(editor, baseFmt) {
           : st.textDecoration === "none"
             ? false
             : cur.underline,
-      color: st.color ? rgbCssToHex(st.color) : cur.color,
-      bgColor: st.backgroundColor ? bgCssToHex(st.backgroundColor) : cur.bgColor,
+      color: rgbCssToHex(getComputedStyle(node).color),
+      bgColor: node !== editor && st.backgroundColor ? bgCssToHex(st.backgroundColor) : cur.bgColor,
     };
     const isBlock = node !== editor && (node.tagName === "DIV" || node.tagName === "P");
     if (isBlock && runs.length > 0 && !runs[runs.length - 1].text.endsWith("\n")) {
@@ -950,6 +961,42 @@ function nextListPrefixForLine(lineText) {
   return null;
 }
 
+// Keep the API's PDF runs and the editor's saved runs interchangeable.
+function editorRun(run, base) {
+  const weight = Number(run.font_weight ?? run.fontWeight ??
+    (run.bold === undefined ? base.fontWeight : run.bold ? 700 : 400));
+  return {
+    text: run.text,
+    sourceFont: run.source_font ?? run.sourceFont,
+    fontSize: Number(run.font_size ?? run.fontSize ?? base.fontSize),
+    fontFamily: run.font_family ?? run.fontFamily ?? base.fontFamily,
+    fontWeight: weight,
+    bold: weight >= 600,
+    italic: run.italic ?? base.italic,
+    underline: run.underline ?? base.underline,
+    color: run.color ?? base.color,
+    bgColor: run.bg_color ?? run.bgColor ?? null,
+  };
+}
+
+function selectedPdfRuns(lines, text) {
+  const runs = lines.flatMap((line, i) => [
+    ...(i ? [{ ...line.runs[0], text: "\n" }] : []), ...line.runs,
+  ]);
+  const original = runs.map(run => run.text).join("");
+  const start = original.indexOf(text);
+  if (start < 0) return [];
+  let offset = 0;
+  const selected = [];
+  for (const run of runs) {
+    const from = Math.max(0, start - offset);
+    const to = Math.min(run.text.length, start + text.length - offset);
+    if (from < to) selected.push({ ...run, text: run.text.slice(from, to) });
+    offset += run.text.length;
+  }
+  return selected;
+}
+
 let activeEditorSession = null;
 
 // Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
@@ -971,19 +1018,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     color: styleOpts.color || "#111827",
     bgColor: styleOpts.bgColor || null,
   };
-  const initialRuns = Array.isArray(styleOpts.runs) && styleOpts.runs.length
-    ? styleOpts.runs.map((r) => ({
-        sourceFont: r.source_font || r.sourceFont,
-        text: r.text || "",
-        fontSize: Number(r.font_size ?? r.fontSize ?? fmt.fontSize),
-        fontFamily: r.font_family ?? r.fontFamily ?? fmt.fontFamily,
-        fontWeight: Number(r.font_weight ?? r.fontWeight ?? (r.bold ? 700 : fmt.fontWeight)),
-        bold: !!(r.bold ?? (Number(r.font_weight ?? r.fontWeight) >= 600) ?? fmt.bold),
-        italic: !!(r.italic ?? fmt.italic),
-        underline: !!(r.underline ?? fmt.underline),
-        color: r.color || fmt.color,
-        bgColor: r.bg_color ?? r.bgColor ?? fmt.bgColor ?? null,
-      }))
+  const initialRuns = styleOpts.runs?.length
+    ? styleOpts.runs.map(r => editorRun(r, fmt))
     : [{ ...fmt, text: initialText || "" }];
 
   const wrap = document.createElement("div");
@@ -1007,6 +1043,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editor.style.fontSize = `${basePx}px`;
   editor.style.fontFamily = fontFamilyCss(fmt.fontFamily, fmt.sourceFont);
   editor.style.color = fmt.color;
+  editor.style.fontWeight = String(fmt.fontWeight);
+  editor.style.fontStyle = fmt.italic ? "italic" : "normal";
 
   const hex = fmt.color.replace("#", "");
   const r = parseInt(hex.slice(0, 2), 16) || 0;
@@ -1037,6 +1075,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   };
   renderRunsToEditor(initialRuns);
 
+  const originalEditorHtml = editor.innerHTML;
+  const originalAlignment = fmt.alignment;
   let savedRange = null;
   let activeTab = "weight";
   const saveSelection = () => {
@@ -1048,6 +1088,14 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   document.addEventListener("selectionchange", saveSelection);
 
   const applyStyleToSelection = (cssProp, cssVal, datasetUpdates = null) => {
+    if (cssProp === "color" && savedRange?.collapsed) {
+      editor.focus();
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(savedRange);
+      document.execCommand("foreColor", false, cssVal);
+      return;
+    }
     // Ensure any bare text nodes typed directly into contenteditable are wrapped in <span>
     Array.from(editor.childNodes).forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE && child.nodeValue) {
@@ -1387,11 +1435,12 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const finish = (commit) => {
     if (done) return;
     done = true;
+    const unchanged = editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment;
     const runs = extractRunsFromEditor(editor, fmt);
     const plain = runs.map((rn) => rn.text).join("");
     wrap.remove();
     cleanup();
-    if (commit) onCommit(plain, { ...fmt, runs });
+    if (commit && !(styleOpts.originalPdfText && unchanged)) onCommit(plain, { ...fmt, runs });
   };
 
   activeEditorSession = { commit: () => finish(true), cancel: () => finish(false) };
@@ -1411,24 +1460,25 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (e.key === "Escape") {
       e.preventDefault();
       finish(false);
-    } else if (e.key === "Enter" && e.shiftKey) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
-        const preRange = sel.getRangeAt(0).cloneRange();
-        preRange.selectNodeContents(editor);
-        preRange.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
-        const beforeText = preRange.toString();
-        const curLine = beforeText.split("\n").pop() || "";
-        const nextPrefix = nextListPrefixForLine(curLine);
-        if (nextPrefix) {
-          e.preventDefault();
-          document.execCommand("insertText", false, "\n" + nextPrefix);
-        }
-      }
-    } else if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      finish(true);
     }
+  });
+
+  editor.addEventListener("beforeinput", (e) => {
+    if (e.isComposing || !e.cancelable ||
+        !["insertParagraph", "insertLineBreak"].includes(e.inputType)) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.commonAncestorContainer)) return;
+
+    const before = range.cloneRange();
+    before.selectNodeContents(editor);
+    before.setEnd(range.startContainer, range.startOffset);
+    const line = before.toString().split("\n").pop();
+    const prefix = nextListPrefixForLine(line) || "";
+    e.preventDefault();
+    document.execCommand("insertLineBreak");
+    if (prefix) document.execCommand("insertText", false, prefix);
   });
 }
 
@@ -1532,7 +1582,7 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
 
   const tokens = [];
   for (const r of list) {
-    const parts = (r.text || "").split(/(\n|\s+)/);
+    const parts = (r.text || "").split(/(\n|[^\S\n]+)/);
     for (const p of parts) {
       if (p) tokens.push({ ...r, text: p });
     }
@@ -2022,6 +2072,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       if (found) {
         const ln = found.line;
         const styleObj = {
+          originalPdfText: true,
           color: ln.color || "#111827",
           fontFamily: ln.font_family || "sans",
           bold: !!ln.bold,
@@ -2208,6 +2259,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     if (found) {
       const ln = found.line;
       const styleObj = {
+        originalPdfText: true,
         color: ln.color || "#111827",
         fontFamily: ln.font_family || "sans",
         bold: !!ln.bold,
@@ -2451,6 +2503,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
               width: Math.max(ln.width, measured.width),
               height: Math.max(ln.height, measured.height),
               newText: ln.text,
+              runs: ln.runs.map(run => editorRun(run, {})),
+              fontFamily: ln.font_family,
+              bold: ln.bold,
+              italic: ln.italic,
               fontSize: ln.font_size || 12,
               color: ln.color || "#111827",
             };
@@ -2892,3 +2948,28 @@ exportBtn.addEventListener("click", async () => {
     exportBtn.textContent = "Export PDF";
   }
 });
+
+async function openLinkedPdf() {
+  const source = new URLSearchParams(location.search).get("pdf");
+  if (!source) return;
+  const requestId = ++openRequest;
+  try {
+    const url = new URL(source, location.href);
+    if (!["https:", "http:"].includes(url.protocol)) {
+      throw new Error("Use an HTTP or HTTPS PDF link.");
+    }
+    const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!response.ok) throw new Error(`PDF server returned HTTP ${response.status}.`);
+    const blob = await response.blob();
+    if (requestId !== openRequest) return;
+    const filename = decodeURIComponent(url.pathname.split("/").pop() || "document.pdf");
+    await loadPdfFile(new File([blob], filename, { type: "application/pdf" }), requestId);
+  } catch (err) {
+    if (requestId === openRequest) {
+      console.error("Linked PDF could not be opened:", err);
+      showToast("Could not open the linked PDF. Check the file URL and its sharing settings, or choose My File.", 7000);
+    }
+  }
+}
+
+openLinkedPdf();

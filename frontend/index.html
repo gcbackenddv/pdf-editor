@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=26" />
+  <link rel="stylesheet" href="/styles.css?v=27" />
 </head>
 <body>
   <div class="app-shell">
@@ -67,19 +67,11 @@
         <div id="empty-state" class="empty-state">
           <div class="picker-screen">
             <h2 class="picker-heading">Choose PDF File</h2>
-            <div class="picker-cards">
-              <label class="source-card active" for="pdf-upload">
-                <span class="source-icon">📁</span>
-                <span>My File</span>
-              </label>
-              <button type="button" class="source-card" id="sample-btn">
-                <span class="source-icon">📄</span>
-                <span>Sample PDF</span>
-              </button>
-            </div>
-            <div class="picker-bottom">
-              <label class="btn-red-full" for="pdf-upload">Select PDF File</label>
-            </div>
+            <button class="file-choice" id="choose-local-file" type="button">
+              <span class="folder-icon" aria-hidden="true"></span>
+              My File
+              <span class="file-choice-arrow" aria-hidden="true">→</span>
+            </button>
           </div>
         </div>
 
@@ -104,6 +96,14 @@
       <label id="shape-clear-label"><input id="shape-transparent" type="checkbox" checked> No fill</label>
     </div>
     <nav class="bottom-dock" id="tools-bar">
+      <button class="dock-btn active" data-tool="select" title="Select text or items">
+        <span class="dock-icon">↖</span>
+        <span class="dock-label">Select</span>
+      </button>
+      <button class="dock-btn" data-tool="hand" id="hand-tool-btn" data-tool-name="pan" title="Scroll / Pan">
+        <span class="dock-icon">✋</span>
+        <span class="dock-label">Hand</span>
+      </button>
       <button class="dock-btn" data-tool="editText" title="Edit or Move existing text">
         <span class="dock-icon">T<sub>T</sub></span>
         <span class="dock-label">Edit Text</span>
@@ -151,14 +151,6 @@
       <button class="dock-btn" data-tool="crop" title="Crop">
         <span class="dock-icon">✂</span>
         <span class="dock-label">Crop</span>
-      </button>
-      <button class="dock-btn active" data-tool="select" title="Select text or items">
-        <span class="dock-icon">↖</span>
-        <span class="dock-label">Select</span>
-      </button>
-      <button class="dock-btn" data-tool="hand" id="hand-tool-btn" data-tool-name="pan" title="Scroll / Pan">
-        <span class="dock-icon">✋</span>
-        <span class="dock-label">Hand</span>
       </button>
     </nav>
 
@@ -217,6 +209,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=26"></script>
+  <script type="module" src="/app.js?v=27"></script>
 </body>
 </html>

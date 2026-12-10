@@ -51,10 +51,10 @@ def _classify_font(raw_font: str, flags: int) -> tuple[str, bool, bool]:
     low = raw_font.lower()
     bold = bool(flags & 16) or any(k in low for k in ("bold", "black", "heavy", "semibold", "demi"))
     italic = bool(flags & 2) or any(k in low for k in ("italic", "oblique", "slant"))
-    if any(k in low for k in ("times", "georgia", "garamond", "palatino", "cambria", "serif")):
-        family = "serif"
-    elif any(k in low for k in ("courier", "consolas", "menlo", "monaco", "mono")):
+    if flags & 8 or any(k in low for k in ("courier", "consolas", "menlo", "monaco", "mono")):
         family = "mono"
+    elif flags & 4 or ("sans" not in low and any(k in low for k in ("times", "georgia", "garamond", "palatino", "cambria", "serif"))):
+        family = "serif"
     else:
         family = "sans"
     return family, bold, italic
@@ -131,7 +131,7 @@ def _font_names(data, pdf_name):
     return names
 
 
-def extract_text_lines(pdf_bytes: bytes) -> dict:
+def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
     """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -218,7 +218,7 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                     first_indent = len(groups[-1]) == 1 and 0 <= (first["x0"] - ln["x0"]) <= line_h * 3.0
                     same_col = h_overlap and (same_left or same_center or same_right or first_indent)
                     tight_spacing = -line_h * 0.35 <= v_gap <= line_h * 0.85
-                    if same_style and same_col and tight_spacing:
+                    if group_paragraphs and same_style and same_col and tight_spacing:
                         groups[-1].append(ln)
                     else:
                         groups.append([ln])
@@ -228,11 +228,11 @@ def extract_text_lines(pdf_bytes: bytes) -> dict:
                     gy0 = min(item["y0"] for item in grp)
                     gx1 = max(item["x1"] for item in grp)
                     gy1 = max(item["y1"] for item in grp)
-                    joined_text = " ".join(item["text"] for item in grp) if len(grp) > 1 else grp[0]["text"]
+                    joined_text = "\n".join(item["text"] for item in grp)
                     merged_runs: list[dict] = []
                     for g_idx, item in enumerate(grp):
                         if g_idx > 0 and merged_runs:
-                            merged_runs.append({**merged_runs[-1], "text": " "})
+                            merged_runs.append({**merged_runs[-1], "text": "\n"})
                         merged_runs.extend(item["runs"])
                     paragraphs_out.append(
                         {
