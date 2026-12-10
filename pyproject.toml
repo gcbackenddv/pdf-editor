@@ -9,6 +9,7 @@ dependencies = [
     "python-multipart>=0.0.12",
     "pymupdf>=1.25.0",
     "pydantic>=2.9.0",
+    "fonttools>=4.69.1",
 ]
 
 [dependency-groups]
