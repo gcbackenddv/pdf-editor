@@ -22,10 +22,11 @@ class TextRun(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
-    font_weight: int | None = Field(ge=100, le=900, default=None)
+    font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
+    alpha: int = Field(default=255, ge=0, le=255)
     bg_color: str | None = None
 
 
@@ -41,7 +42,7 @@ class TextOp(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=16.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
-    font_weight: int | None = Field(ge=100, le=900, default=None)
+    font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
@@ -60,7 +61,7 @@ class DrawOp(BaseModel):
 
 class ShapeOp(BaseModel):
     page_index: int = Field(ge=0)
-    shape: Literal["rect", "circle", "line", "arrow"]
+    shape: Literal["rect", "circle", "line", "triangle", "arrow"]
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
     width: float = Field(ge=-1.0, le=1.0)
@@ -90,6 +91,7 @@ class RedactOp(BaseModel):
 
 
 class TextReplaceOp(BaseModel):
+    line_height: float | None = Field(default=None, ge=0.5, le=4)
     alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
     orig_x: float = Field(ge=0.0, le=1.0)
@@ -105,7 +107,7 @@ class TextReplaceOp(BaseModel):
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
     font_family: Literal["sans", "serif", "mono"] = "sans"
     bold: bool = False
-    font_weight: int | None = Field(ge=100, le=900, default=None)
+    font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
     underline: bool = False
     color: str = "#111827"
