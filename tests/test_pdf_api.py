@@ -4,6 +4,7 @@ import pymupdf as fitz
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.pdf_service import _classify_font, _infer_font_weight
 
 client = TestClient(app)
 
@@ -31,6 +32,30 @@ def test_health():
     res = client.get("/api/health")
     assert res.status_code == 200
     assert res.json() == {"status": "ok"}
+
+
+def test_font_weight_detection():
+    assert _infer_font_weight("Helvetica", 0) == 400
+    assert _infer_font_weight("SourceSans-550", 0) == 550
+    assert _infer_font_weight("SourceSans-Weight650", 0) == 650
+    assert _infer_font_weight("SourceSans-950", 0) == 950
+    assert _infer_font_weight("SourceSans-Thin", 0) == 100
+    assert _infer_font_weight("SourceSans-ExtraLight", 0) == 200
+    assert _infer_font_weight("SourceSans-Light", 0) == 300
+    assert _infer_font_weight("SourceSans-SemiLight", 0) == 350
+    assert _infer_font_weight("Helvetica-Bold", 0) == 700
+    assert _infer_font_weight("SourceSans-Semibold", 0) == 600
+    assert _infer_font_weight("SourceSans-DemiBold", 0) == 600
+    assert _infer_font_weight("SourceSans-Medium", 0) == 500
+    assert _infer_font_weight("SourceSans-ExtraBold", 0) == 800
+    assert _infer_font_weight("SourceSans-Heavy", 0) == 800
+    assert _infer_font_weight("SourceSans-Black", 0) == 900
+    assert _classify_font("SourceSans-Semibold", 0) == ("sans", True, False)
+    assert _classify_font("TimesNewRoman-Bold", 0) == ("serif", True, False)
+    assert _classify_font("Baskerville-SemiBold", 0) == ("serif", True, False)
+    assert _classify_font("Courier-Bold", 0) == ("mono", True, False)
+    assert _classify_font("SourceCodePro-Bold", 0) == ("mono", True, False)
+    assert _classify_font("DejaVuSans", 4) == ("sans", False, False)
 
 
 def test_frontend_served():
@@ -235,6 +260,93 @@ def test_render_clean_page_png():
     assert res.content[:4] == b"\x89PNG"
 
 
+def test_mixed_font_spans_keep_family_weight_and_color():
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=200)
+    page.insert_text((30, 60), "Regular ", fontsize=14, fontname="helv", color=(1, 0, 0))
+    page.insert_text((95, 60), "SemiBold", fontsize=14, fontname="hebo", color=(0, 0, 1))
+    raw = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/pdf/text-blocks",
+        files={"file": ("mixed.pdf", raw, "application/pdf")},
+    )
+    assert res.status_code == 200
+    runs = [run for line in res.json()["pages"][0]["lines"] for run in line["runs"]]
+    assert len(runs) >= 2
+
+    regular = next(run for run in runs if "Regular" in run["text"])
+    bold = next(run for run in runs if "SemiBold" in run["text"])
+    assert regular["font_family"] == "sans"
+    assert regular["font_weight"] == 400
+    assert regular["color"] == "#ff0000"
+    assert bold["font_family"] == "sans"
+    assert bold["font_weight"] == 700
+    assert bold["bold"] is True
+    assert bold["color"] == "#0000ff"
+
+
+def test_edited_mixed_runs_keep_exact_family_weight_and_color():
+    with fitz.open() as doc:
+        doc.new_page(width=400, height=200)
+        raw = doc.tobytes()
+
+    operations = {
+        "text_replacements": [
+            {
+                "page_index": 0,
+                "orig_x": 0.1,
+                "orig_y": 0.1,
+                "orig_width": 0.2,
+                "orig_height": 0.08,
+                "x": 0.1,
+                "y": 0.1,
+                "width": 0.8,
+                "height": 0.2,
+                "new_text": "Medium SemiBold ExtraBold Black",
+                "runs": [
+                    {"text": "Medium ", "font_size": 12, "font_family": "sans", "font_weight": 500, "bold": False, "color": "#111827"},
+                    {"text": "SemiBold ", "font_size": 12, "font_family": "serif", "font_weight": 600, "bold": True, "color": "#2563eb"},
+                    {"text": "ExtraBold ", "font_size": 12, "font_family": "mono", "font_weight": 800, "bold": True, "color": "#16a34a"},
+                    {"text": "Black", "font_size": 12, "font_family": "sans", "font_weight": 950, "bold": True, "color": "#e5322d"},
+                ],
+            }
+        ]
+    }
+
+    res = client.post(
+        "/api/pdf/apply",
+        files={"file": ("weights.pdf", raw, "application/pdf")},
+        data={"operations": json.dumps(operations)},
+    )
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as out_doc:
+        text = out_doc[0].get_text()
+        assert "Medium" in text
+        assert "SemiBold" in text
+        assert "ExtraBold" in text
+        assert "Black" in text
+        spans = [
+            span
+            for block in out_doc[0].get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line.get("spans", [])
+        ]
+        styled = {span["text"].strip(): span for span in spans}
+        assert "NimbusSans" in styled["Medium"]["font"]
+        assert "NimbusRoman" in styled["SemiBold"]["font"]
+        assert "NimbusMonoPS" in styled["ExtraBold"]["font"]
+        assert not styled["Medium"]["flags"] & 16
+        assert styled["SemiBold"]["flags"] & 16
+        assert styled["ExtraBold"]["flags"] & 16
+        assert styled["Black"]["flags"] & 16
+        assert styled["Medium"]["color"] == int("111827", 16)
+        assert styled["SemiBold"]["color"] == int("2563eb", 16)
+        assert styled["ExtraBold"]["color"] == int("16a34a", 16)
+        assert styled["Black"]["color"] == int("e5322d", 16)
+
+
 def test_rich_runs_per_word_formatting():
     doc = fitz.open()
     p = doc.new_page(width=400, height=200)
@@ -247,6 +359,8 @@ def test_rich_runs_per_word_formatting():
     assert info.status_code == 200
     lines = info.json()["pages"][0]["lines"]
     assert any("runs" in ln and len(ln["runs"]) >= 1 for ln in lines)
+    extracted_runs = [run for ln in lines for run in ln["runs"]]
+    assert all("font_weight" in run for run in extracted_runs)
 
     operations = {
         "texts": [
@@ -446,3 +560,84 @@ def test_extract_paragraphs_centered_and_indented():
     assert "".join(run["text"] for run in lines[1]["runs"]) == lines[1]["text"]
     assert lines[1]["runs"][0]["color"] == "#0000ff"
     assert lines[1]["runs"][-1]["color"] == "#000000"
+
+
+def test_type3_edit_uses_source_outline_and_color():
+    from backend.models import EditRequest
+    from backend.pdf_service import apply_edits, extract_text_lines
+
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+
+    def obj(value, data=None):
+        ref = doc.get_new_xref()
+        doc.update_object(ref, value)
+        if data is not None:
+            doc.update_stream(ref, data)
+        return ref
+
+    glyph = obj("<<>>", b"600 0 0 0 600 700 d1\n0 0 m\n300 700 l\n600 0 l\nh\nf")
+    cmap = obj("<<>>", b"begincmap\n1 begincodespacerange\n<00><FF>\nendcodespacerange\n"
+                        b"1 beginbfchar\n<41><0041>\nendbfchar\nendcmap")
+    desc = obj("<< /Type /FontDescriptor /FontName /Sample /FontFamily (Sample) /FontWeight 600 >>")
+    face = obj(f"<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] "
+               f"/FontBBox [0 0 600 700] /CharProcs << /A {glyph} 0 R >> "
+               f"/Encoding << /Type /Encoding /Differences [65 /A] >> /Widths [600] "
+               f"/FirstChar 65 /LastChar 65 /ToUnicode {cmap} 0 R /FontDescriptor {desc} 0 R >>")
+    doc.xref_set_key(page.xref, "Resources", f"<< /Font << /Source {face} 0 R >> >>")
+    page.set_contents(obj("<<>>", b"BT 0 .4 .2 rg /Source 18 Tf 1 0 0 1 25 140 Tm (A) Tj ET"))
+    raw = doc.tobytes()
+    data = extract_text_lines(raw)
+    line = data["pages"][0]["lines"][0]
+    run, = line["runs"]
+    alias = data["font_aliases"][run["source_font"]]
+    assert data["fonts"][alias]
+    assert run["color"] == "#006633"
+    edit = dict(page_index=0, x=.1, y=.2, width=.7, height=.3, new_text="AA",
+                runs=[dict(run, text="AA")], **{"orig_" + k: line[k] for k in ("x", "y", "width", "height")})
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[edit]))) as out:
+        span = out[0].get_text("dict")["blocks"][0]["lines"][0]["spans"][0]
+        assert (span["text"], span["font"], span["size"], span["color"]) == ("AA", alias, 18, 0x006633)
+
+
+def test_text_edit_retains_different_opacities_with_the_same_rgb():
+    from backend.models import EditRequest
+    from backend.pdf_service import apply_edits, extract_text_lines
+
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for x, text, alpha in [(30, "Muted", 148), (100, "Bright", 255)]:
+            page.insert_text((x, 50), text, color=(1, 1, 1), fill_opacity=alpha / 255)
+        raw = doc.tobytes()
+
+    runs = [run for line in extract_text_lines(raw)["pages"][0]["lines"] for run in line["runs"]]
+    assert [run["alpha"] for run in runs] == [148, 255]
+    runs[0]["text"] = "Edited "
+    edit = dict(page_index=0, orig_x=0, orig_y=0, orig_width=.5, orig_height=.1,
+                x=.1, y=.1, width=.6, height=.1, new_text="Edited Bright", runs=runs)
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[edit]))) as doc:
+        spans = [s for b in doc[0].get_text("dict")["blocks"] for l in b["lines"] for s in l["spans"]]
+        assert [(s["text"].strip(), s["color"], s["alpha"]) for s in spans] == [
+            ("Edited", 0xffffff, 148), ("Bright", 0xffffff, 255)]
+
+
+def test_source_paragraph_leading_survives_an_appended_line():
+    from backend.models import EditRequest
+    from backend.pdf_service import apply_edits, extract_text_lines
+
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=300)
+        for i, text in enumerate(("First line", "Next line", "Third line")):
+            page.insert_text((30, 50 + 20 * i), text, fontsize=12)
+        raw = doc.tobytes()
+    group, = extract_text_lines(raw)["pages"][0]["lines"]
+    assert abs(group["line_height"] * 12 - 20) < .001
+    runs = [*group["runs"], dict(group["runs"][-1], text="\nNew line")]
+    operation = dict(page_index=0, new_text=group["text"] + "\nNew line", runs=runs,
+                     **{k: group[k] for k in ("x", "y", "width", "height", "font_size", "line_height")},
+                     **{"orig_" + k: group[k] for k in ("x", "y", "width", "height")})
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[operation]))) as doc:
+        lines = [l for b in doc[0].get_text("dict")["blocks"] for l in b.get("lines", [])]
+        assert len(lines) == 4
+        origins = [l["spans"][0]["origin"][1] for l in lines]
+        assert all(abs(b - a - 20) < .01 for a, b in zip(origins, origins[1:]))
