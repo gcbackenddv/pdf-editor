@@ -1,10 +1,14 @@
 import base64
 import html as html_lib
+import re
 import struct
+from pathlib import Path
+from statistics import median
 import math
 import pymupdf as fitz
 
 from backend.models import EditRequest
+from backend.type3_fonts import outline_faces
 
 
 def hex_to_rgb(hex_color: str) -> tuple[float, float, float]:
@@ -49,15 +53,75 @@ def inspect_pdf(pdf_bytes: bytes) -> dict:
 def _classify_font(raw_font: str, flags: int) -> tuple[str, bool, bool]:
     """Infer (font_family, bold, italic) from PDF span font name and flags."""
     low = raw_font.lower()
-    bold = bool(flags & 16) or any(k in low for k in ("bold", "black", "heavy", "semibold", "demi"))
+    bold = bool(flags & 16) or any(
+        k in low
+        for k in ("bold", "black", "heavy", "semibold", "semi bold", "demibold", "demi bold", "demi", "extrabold", "extra bold", "ultrabold", "ultra bold")
+    )
     italic = bool(flags & 2) or any(k in low for k in ("italic", "oblique", "slant"))
-    if flags & 8 or any(k in low for k in ("courier", "consolas", "menlo", "monaco", "mono")):
+    if any(
+        k in low
+        for k in (
+            "courier", "consolas", "menlo", "monaco", "mono",
+            "inconsolata", "sourcecode", "source code", "ibm plex mono",
+            "fira code", "robotomono", "roboto mono", "sfmono",
+        )
+    ):
         family = "mono"
-    elif flags & 4 or ("sans" not in low and any(k in low for k in ("times", "georgia", "garamond", "palatino", "cambria", "serif"))):
+    elif any(
+        "sans" not in low
+        and k in low
+        for k in (
+            "times", "georgia", "garamond", "palatino", "cambria", "serif",
+            "baskerville", "bask", "bodoni", "didot", "constantia",
+            "century", "rockwell", "caladea", "charter", "sitka",
+            "book antiqua", "source serif", "noto serif",
+        )
+    ):
+        family = "serif"
+    elif "sans" in low:
+        family = "sans"
+    elif flags & 8:
+        family = "mono"
+    elif flags & 4:
         family = "serif"
     else:
         family = "sans"
     return family, bold, italic
+
+
+def _infer_font_weight(raw_font: str, flags: int) -> int:
+    """Infer a numeric CSS/PDF font weight from the PDF span font name."""
+    low = raw_font.lower()
+    numeric_weight = re.search(r"(?:weight|w)?[-_ ]?(100|200|300|350|400|450|500|550|600|650|700|750|800|850|900|950)(?:[^0-9]|$)", low)
+    if numeric_weight:
+        return int(numeric_weight.group(1))
+    if any(k in low for k in ("semilight", "semi light")):
+        return 350
+    if any(k in low for k in ("book", "text")):
+        return 400
+    if any(k in low for k in ("normal", "regular", "roman")):
+        return 400
+    if any(k in low for k in ("ultrabold", "ultra bold", "ultraheavy", "ultra heavy")):
+        return 900
+    if any(k in low for k in ("extrabold", "extra bold", "extrablack", "extra black")):
+        return 800
+    if "heavy" in low:
+        return 800
+    if "black" in low:
+        return 900
+    if any(k in low for k in ("demibold", "demi bold", "semibold", "semi bold", "demi")):
+        return 600
+    if "medium" in low:
+        return 500
+    if "bold" in low or bool(flags & 16):
+        return 700
+    if any(k in low for k in ("thin", "hairline")):
+        return 100
+    if any(k in low for k in ("extralight", "extra light", "ultralight", "ultra light")):
+        return 200
+    if "light" in low:
+        return 300
+    return 400
 
 
 def _resolve_pymupdf_font(family: str, bold: bool, italic: bool) -> str:
@@ -131,22 +195,74 @@ def _font_names(data, pdf_name):
     return names
 
 
+def _embedded_font_weight(data: bytes) -> int | None:
+    """Read the TrueType/OpenType OS/2 usWeightClass value when available."""
+    if len(data) < 12:
+        return None
+    try:
+        num_tables = struct.unpack_from(">H", data, 4)[0]
+        for i in range(num_tables):
+            entry = 12 + i * 16
+            if entry + 16 > len(data):
+                break
+            tag, _, offset, length = struct.unpack_from(">4sIII", data, entry)
+            if tag != b"OS/2" or length < 6 or offset + 6 > len(data):
+                continue
+            weight = struct.unpack_from(">H", data, offset + 4)[0]
+            if 100 <= weight <= 1000:
+                return weight
+    except struct.error:
+        return None
+    return None
+
+
+def _type3_face(doc, xref):
+    kind, ref = doc.xref_get_key(xref, "FontDescriptor")
+    if kind != "xref":
+        return None
+    descriptor = int(ref.split()[0])
+    kind, value = doc.xref_get_key(descriptor, "FontWeight")
+    weight = round(float(value)) if kind in {"int", "float", "real"} else None
+    family = doc.xref_get_key(descriptor, "FontFamily")[1]
+    return family, weight if weight and 100 <= weight <= 1000 else None
+
+
 def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
     """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         fonts = {}
+        font_weights: dict[str, int] = {}
+        source_aliases, outlines = outline_faces(doc)
+        for name, (data, weight) in outlines.items():
+            fonts[name] = base64.b64encode(data).decode("ascii")
+            font_weights[name] = weight
+        face_families = {}
         pages_out = []
         for idx, page in enumerate(doc):
             pw = page.rect.width or 1.0
             ph = page.rect.height or 1.0
             px0 = page.rect.x0
             py0 = page.rect.y0
-            for xref, ext, _, name, *_ in page.get_fonts():
+            for xref, ext, subtype, name, *_ in page.get_fonts():
+                if subtype == "Type3":
+                    face = _type3_face(doc, xref)
+                    if face:
+                        source = f"Type3 ({xref} 0 R)"
+                        family, weight = face
+                        if family != "null":
+                            face_families[source] = family
+                        if weight:
+                            font_weights[source] = weight
+                    continue
                 key = name.split("+")[-1]
                 if ext in {"ttf", "otf"} and key not in fonts:
                     data = doc.extract_font(xref)[3]
                     if data:
+                        embedded_weight = _embedded_font_weight(data)
+                        for face in _font_names(data, name):
+                            if embedded_weight is not None:
+                                font_weights[face] = embedded_weight
                         for face in _font_names(data, name):
                             fonts[face] = base64.b64encode(data).decode("ascii")
             raw_dict = page.get_text("dict")
@@ -169,20 +285,28 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         if not sp_text:
                             continue
                         sp_color = f"#{int(sp.get('color', 0)):06x}"
-                        sp_fam, sp_bold, sp_ital = _classify_font(
+                        source_name = str(sp.get("font", "")).split("+")[-1]
+                        sp_fam, _, sp_ital = _classify_font(
+                            face_families.get(source_name, source_name),
+                            int(sp.get("flags", 0)),
+                        )
+                        sp_weight = _infer_font_weight(
                             str(sp.get("font", "")),
                             int(sp.get("flags", 0)),
                         )
+                        sp_weight = font_weights.get(source_name, sp_weight)
                         line_runs.append(
                             {
                                 "text": sp_text,
-                                "source_font": sp.get("font", "").split("+")[-1],
-                                "font_size": round(float(sp.get("size", 12.0)), 2),
+                                "source_font": source_name,
+                                "font_size": float(sp.get("size", 12.0)),
                                 "font_family": sp_fam,
-                                "bold": sp_bold,
+                                "font_weight": sp_weight,
+                                "bold": sp_weight >= 600,
                                 "italic": sp_ital,
                                 "underline": False,
                                 "color": sp_color,
+                                "alpha": int(sp.get("alpha", 255)),
                             }
                         )
                     first_run = line_runs[0]
@@ -190,15 +314,18 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         {
                             "text": text,
                             "runs": line_runs,
+                            "baseline": spans[0]["origin"][1],
                             "x0": x0,
                             "y0": y0,
                             "x1": x1,
                             "y1": y1,
                             "font_size": first_run["font_size"],
                             "font_family": first_run["font_family"],
+                            "font_weight": first_run["font_weight"],
                             "bold": first_run["bold"],
                             "italic": first_run["italic"],
                             "color": first_run["color"],
+                            "alpha": first_run["alpha"],
                         }
                     )
 
@@ -228,6 +355,10 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                     gy0 = min(item["y0"] for item in grp)
                     gx1 = max(item["x1"] for item in grp)
                     gy1 = max(item["y1"] for item in grp)
+                    # Store leading in em so it scales when the user changes type size.
+                    advances = [(b["baseline"] - a["baseline"]) / a["font_size"]
+                                for a, b in zip(grp, grp[1:]) if a["font_size"] > 0]
+                    leading = median(advances) if advances else None
                     joined_text = "\n".join(item["text"] for item in grp)
                     merged_runs: list[dict] = []
                     for g_idx, item in enumerate(grp):
@@ -237,6 +368,7 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                     paragraphs_out.append(
                         {
                             "text": joined_text,
+                            "line_height": leading if leading and 0.5 <= leading <= 4 else None,
                             "runs": merged_runs,
                             "x": max(0.0, min(1.0, (gx0 - px0) / pw)),
                             "y": max(0.0, min(1.0, (gy0 - py0) / ph)),
@@ -244,14 +376,16 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                             "height": max(0.01, min(1.0, (gy1 - gy0) / ph)),
                             "font_size": grp[0]["font_size"],
                             "font_family": grp[0]["font_family"],
+                            "font_weight": grp[0]["font_weight"],
                             "bold": grp[0]["bold"],
                             "italic": grp[0]["italic"],
                             "color": grp[0]["color"],
+                            "alpha": grp[0]["alpha"],
                         }
                     )
 
             pages_out.append({"page_index": idx, "lines": paragraphs_out})
-        return {"pages": pages_out, "fonts": fonts}
+        return {"pages": pages_out, "fonts": fonts, "font_weights": font_weights, "font_families": face_families, "font_aliases": source_aliases}
     finally:
         doc.close()
 
@@ -285,7 +419,7 @@ def render_clean_page_png(
         doc.close()
 
 
-def _runs_to_html(runs: list, aliases=None, alignment="left") -> str:
+def _runs_to_html(runs: list, aliases=None, alignment="left", line_height=1.25) -> str:
     family_map = {
         "sans": "Helvetica, Arial, sans-serif",
         "serif": "'Times New Roman', Georgia, serif",
@@ -296,17 +430,42 @@ def _runs_to_html(runs: list, aliases=None, alignment="left") -> str:
         fam = family_map.get(r.font_family, "Helvetica, Arial, sans-serif")
         if aliases and r.source_font in aliases:
             fam = aliases[r.source_font] + ", " + fam
-        weight = str(r.font_weight) if r.font_weight is not None else ("bold" if r.bold else "normal")
+        if aliases and (r.source_font, r.font_weight, r.italic) in aliases:
+            fam = aliases[r.source_font, r.font_weight, r.italic]
+        if aliases and r.source_font in aliases and r.font_weight is not None:
+            weight = str(r.font_weight)
+        else:
+            weight = "bold" if (r.bold or (r.font_weight is not None and r.font_weight >= 600)) else "normal"
         style = "italic" if r.italic else "normal"
         deco = "underline" if r.underline else "none"
         escaped = html_lib.escape(r.text).replace("\n", "<br/>")
+        color = r.color
+        if r.alpha != 255:
+            red, green, blue = (round(channel * 255) for channel in hex_to_rgb(color))
+            color = f"#{red:02x}{green:02x}{blue:02x}{r.alpha:02x}"
         bg_css = f"background-color:{r.bg_color};" if r.bg_color else ""
         parts.append(
             f'<span style="font-family:{fam};font-size:{r.font_size}pt;'
             f'font-weight:{weight};font-style:{style};text-decoration:{deco};'
-            f'color:{r.color};{bg_css}">{escaped}</span>'
+            f'color:{color};{bg_css}">{escaped}</span>'
         )
-    return f'<div style="margin:0;padding:0;line-height:1.25;text-align:{alignment};">{"".join(parts)}</div>'
+    return f'<div style="margin:0;padding:0;line-height:{line_height};text-align:{alignment};">{"".join(parts)}</div>'
+
+
+def _insert_sized_html(page, rect, content, **options):
+    # Keep the selected point sizes when browser and PDF line wrapping differ.
+    rect = rect & page.rect
+    if not rect.is_empty:
+        spare, _ = page.insert_htmlbox(rect, content, scale_low=1, **options)
+        if spare >= 0:
+            return
+        if rect.y1 < page.rect.y1:
+            rect.y1 = page.rect.y1
+            spare, _ = page.insert_htmlbox(rect, content, scale_low=1, **options)
+            if spare >= 0:
+                return
+    raise ValueError(f"Text on page {page.number + 1} does not fit at the selected font size. "
+                     "Widen the text box or move it higher on the page.")
 
 
 def _to_pdf_rect(page: fitz.Page, x: float, y: float, w: float, h: float) -> fitz.Rect:
@@ -325,6 +484,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         page_count = len(doc)
 
         source_fonts = {r.page_index: doc[r.page_index].get_fonts() for r in req.text_replacements if r.page_index < page_count}
+
+        use_outlines = any((run.source_font or "").startswith("Type3 (")
+                           for edit in req.text_replacements for run in edit.runs)
+        outline_names, outlines = outline_faces(doc) if use_outlines else ({}, {})
 
         # 1. True Redactions (solid fill) & Transparent Text Replacements (preserves background)
         redacted_pages: set[int] = set()
@@ -378,11 +541,57 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                         alias = f"Original{xref}"
                         filename = f"{alias}.{ext}"
                         archive.add(data, filename)
+                        embedded_weight = _embedded_font_weight(data)
+                        font_weight = embedded_weight or _infer_font_weight(name, 0)
+                        _, _, embedded_italic = _classify_font(name, 0)
                         for face in _font_names(data, name):
                             aliases[face] = alias
-                        rules.append(f"@font-face {{font-family:{alias};src:url({filename})}}")
+                        rules.append(
+                            f"@font-face {{font-family:{alias};src:url({filename});"
+                            f"font-weight:{font_weight};font-style:{'italic' if embedded_italic else 'normal'}}}"
+                        )
+                # Keep source outlines when available; otherwise use the closest static weight.
+                for run in rep.runs:
+                    if not (run.source_font or "").startswith("Type3 ("):
+                        continue
+                    key = (run.source_font, run.font_weight, run.italic)
+                    if key in aliases:
+                        continue
+                    name = outline_names.get(run.source_font)
+                    if name and run.font_weight in (None, outlines[name][1]) and not run.italic:
+                        if name not in aliases.values():
+                            data, weight = outlines[name]
+                            archive.add(data, name + ".otf")
+                            rules.append(f"@font-face {{font-family:{name};src:url({name}.otf);"
+                                         f"font-weight:{weight}}}")
+                        aliases[run.source_font] = name
+                        aliases[key] = name
+                        continue
+                    weights = ("Thin", "ExtraLight", "Light", "Regular", "Medium",
+                               "SemiBold", "Bold", "ExtraBold", "Black")
+                    requested = run.font_weight or (700 if run.bold else 400)
+                    index = min(range(9), key=lambda i: abs((i + 1) * 100 - requested))
+                    family = {"sans": "NotoSans", "serif": "NotoSerif", "mono": "NotoSansMono"}[run.font_family]
+                    style = weights[index]
+                    if run.italic:
+                        style = "Italic" if style == "Regular" else style + "Italic"
+                    path = Path("/usr/share/fonts/truetype/noto") / f"{family}-{style}.ttf"
+                    if path.is_file():
+                        alias = family + style
+                        if alias not in aliases.values():
+                            archive.add(path.read_bytes(), path.name)
+                            rules.append(f"@font-face {{font-family:{alias};src:url({path.name});"
+                                         f"font-weight:{'bold' if requested >= 600 else 'normal'};"
+                                         f"font-style:{'italic' if run.italic else 'normal'}}}")
+                        aliases[key] = alias
                 css = "body {margin:0;padding:0}" + "".join(rules)
-                page.insert_htmlbox(rect, _runs_to_html(rep.runs, aliases, rep.alignment), css=css, archive=archive)
+                line_height = rep.line_height or 1.25
+                text_rect = fitz.Rect(rect)
+                # Extra leading is split above and below each line in HTML.
+                # Keep the first line anchored when using the source spacing.
+                text_rect.y0 -= (line_height - 1.25) * rep.runs[0].font_size / 2
+                content = _runs_to_html(rep.runs, aliases, rep.alignment, line_height)
+                _insert_sized_html(page, text_rect, content, css=css, archive=archive)
                 continue
             fontname = _resolve_pymupdf_font(
                 rep.font_family,
@@ -473,6 +682,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             elif s.shape == "circle":
                 rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
                 shape.draw_oval(rect)
+            elif s.shape == "triangle":
+                shape.draw_polyline([((x0 + x1) / 2, min(y0, y1)),
+                                     (x1, max(y0, y1)), (x0, max(y0, y1))])
             elif s.shape in ("line", "arrow"):
                 p1 = fitz.Point(x0, y0)
                 p2 = fitz.Point(x1, y1)
@@ -493,7 +705,8 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
 
             shape.finish(
                 color=stroke,
-                fill=fill if s.shape in ("rect", "circle") else None,
+                fill=fill if s.shape in ("rect", "circle", "triangle") else None,
+                closePath=s.shape in ("rect", "circle", "triangle"),
                 width=s.stroke_width,
                 stroke_opacity=s.opacity,
                 fill_opacity=s.opacity if fill else 1.0,
@@ -523,7 +736,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             if t.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(t.bg_color), fill_opacity=t.opacity)
             if t.runs:
-                page.insert_htmlbox(rect, _runs_to_html(t.runs, alignment=t.alignment))
+                _insert_sized_html(page, rect, _runs_to_html(t.runs, alignment=t.alignment))
                 continue
             t_font = _resolve_pymupdf_font(
                 t.font_family,
