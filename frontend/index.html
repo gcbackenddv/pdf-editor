@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=27" />
+  <link rel="stylesheet" href="/styles.css?v=29" />
 </head>
 <body>
   <div class="app-shell">
@@ -91,65 +91,90 @@
 
     <!-- Bottom Tool Dock (matches reference image 4) -->
     <div id="shape-options" class="shape-options hidden">
-      <label>Border <input id="shape-border" type="color" value="#2563eb"></label>
-      <label id="shape-fill-label">Fill <input id="shape-fill" type="color" value="#bfdbfe"></label>
-      <label id="shape-clear-label"><input id="shape-transparent" type="checkbox" checked> No fill</label>
+      <div id="shape-kind" role="radiogroup" aria-label="Shape">
+        <label title="Rectangle">
+          <input type="radio" name="shape-kind" value="rect" aria-label="Rectangle" checked>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1"/></svg>
+        </label>
+        <label title="Ellipse">
+          <input type="radio" name="shape-kind" value="circle" aria-label="Ellipse">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="7"/></svg>
+        </label>
+        <label title="Line">
+          <input type="radio" name="shape-kind" value="line" aria-label="Line">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4"/></svg>
+        </label>
+        <label title="Triangle">
+          <input type="radio" name="shape-kind" value="triangle" aria-label="Triangle">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 17H2Z"/></svg>
+        </label>
+        <label title="Arrow">
+          <input type="radio" name="shape-kind" value="arrow" aria-label="Arrow">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4m-9 0h9v9"/></svg>
+        </label>
+      </div>
+      <div class="shape-paint" role="group" aria-label="Shape colors">
+        <label class="paint-control" title="Choose border color">
+          <input id="shape-border" type="color" value="#2563eb" aria-label="Border color">
+          <span class="paint-chip"><i class="paint-swatch border-swatch" aria-hidden="true"></i>Border</span>
+        </label>
+        <label class="paint-control" title="Choose fill color">
+          <input id="shape-fill" type="color" value="#bfdbfe" aria-label="Fill color">
+          <span class="paint-chip"><i class="paint-swatch fill-swatch" aria-hidden="true"></i>Fill</span>
+        </label>
+        <label class="paint-control" title="Toggle transparent fill">
+          <input id="shape-transparent" type="checkbox" checked>
+          <span class="paint-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m6.4 17.6 11.2-11.2"/></svg>No fill</span>
+        </label>
+      </div>
     </div>
     <nav class="bottom-dock" id="tools-bar">
       <button class="dock-btn active" data-tool="select" title="Select text or items">
-        <span class="dock-icon">↖</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 10-7 1-3.5 6z"/></svg>
         <span class="dock-label">Select</span>
       </button>
       <button class="dock-btn" data-tool="hand" id="hand-tool-btn" data-tool-name="pan" title="Scroll / Pan">
-        <span class="dock-icon">✋</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v5c0 4.5-2.5 7-6.5 7-2.2 0-4-.9-5.5-2.8l-4.6-6a1.6 1.6 0 0 1 2.4-2L8 12z"/></svg>
         <span class="dock-label">Hand</span>
       </button>
       <button class="dock-btn" data-tool="editText" title="Edit or Move existing text">
-        <span class="dock-icon">T<sub>T</sub></span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5V3.5h13V5M9.5 4v14M6.5 18h5m1-1 6.8-6.8 2 2-6.8 6.8-3 .9z"/></svg>
         <span class="dock-label">Edit Text</span>
       </button>
       <button class="dock-btn" data-tool="text" title="Add new text">
-        <span class="dock-icon">T+</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h13v2M9.5 4v15m-3 0h6M18 12v8m-4-4h8"/></svg>
         <span class="dock-label">Add Text</span>
       </button>
       <button class="dock-btn" data-tool="highlight" title="Highlight">
-        <span class="dock-icon">🖍</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 13 9-10 5 4-9 10zM7.5 14.5l-3 3.5 3 2 3-3M3 21h11"/></svg>
         <span class="dock-label">Highlight</span>
       </button>
       <button class="dock-btn" data-tool="signature" title="Add Signature">
-        <span class="dock-icon">✍</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c4-2 10-9 10-12 0-2-2-2-3 0-2 3-4 12-2 12 1 0 3-2 4-4 0 2 0 4 2 4 2 0 3-2 4-2 1 0 2 1 3 1M3 21h18"/></svg>
         <span class="dock-label">Add Sign</span>
       </button>
       <button class="dock-btn" data-tool="draw" title="Draw">
-        <span class="dock-icon">✎</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 11-11a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1zM13 6l5 5M4 15l5 5"/></svg>
         <span class="dock-label">Draw</span>
       </button>
-      <button class="dock-btn" data-tool="rect" title="Rectangle">
-        <span class="dock-icon">▢</span>
-        <span class="dock-label">Rect</span>
-      </button>
-      <button class="dock-btn" data-tool="circle" title="Circle">
-        <span class="dock-icon">◯</span>
-        <span class="dock-label">Circle</span>
-      </button>
-      <button class="dock-btn" data-tool="arrow" title="Arrow">
-        <span class="dock-icon">↗</span>
-        <span class="dock-label">Arrow</span>
+      <button class="dock-btn" data-tool="shapes" title="Draw shapes" aria-controls="shape-options">
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 10H3z"/><rect x="12" y="11" width="9" height="9" rx="1.2"/></svg>
+        <span class="dock-label">Shapes</span>
       </button>
       <button class="dock-btn" data-tool="image" title="Insert Image">
-        <span class="dock-icon">🖼</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.4"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>
         <span class="dock-label">Image</span>
       </button>
       <button class="dock-btn" data-tool="whiteout" title="Whiteout">
-        <span class="dock-icon">▭</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 13 9-10 8 7-9 10H9l-5-5a1.5 1.5 0 0 1 0-2zM8 9l8 7m-4 4h9"/></svg>
         <span class="dock-label">Whiteout</span>
       </button>
       <button class="dock-btn" data-tool="redact" title="Permanent Redact">
-        <span class="dock-icon">■</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M3 19h16"/><rect x="3" y="9" width="18" height="6" rx="1" fill="currentColor"/></svg>
         <span class="dock-label">Redact</span>
       </button>
       <button class="dock-btn" data-tool="crop" title="Crop">
-        <span class="dock-icon">✂</span>
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg>
         <span class="dock-label">Crop</span>
       </button>
     </nav>
