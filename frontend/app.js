@@ -86,6 +86,7 @@ const sigUseBtn = document.getElementById("sig-use-btn");
 const toastEl = document.getElementById("toast");
 
 let pendingSelectionData = null;
+let sampleCoverId = null;
 
 function showToast(msg, ms = 2400) {
   toastEl.textContent = msg;
@@ -98,8 +99,22 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
+function historySnapshot() {
+  return JSON.stringify({ items: state.items, rotations: state.rotations });
+}
+
+function restoreHistory(snapshot) {
+  const { items, rotations } = JSON.parse(snapshot);
+  for (const item of items) {
+    if (item.kind !== "redact") continue;
+    const delta = (state.rotations[item.pageIndex] || 0) - (rotations[item.pageIndex] || 0);
+    if (delta) Object.assign(item, rotateCoverRect(item, delta));
+  }
+  state.items = items;
+}
+
 function pushHistory() {
-  state.undoStack.push(JSON.stringify(state.items));
+  state.undoStack.push(historySnapshot());
   state.redoStack = [];
   syncHistoryButtons();
 }
@@ -114,39 +129,215 @@ function syncHistoryButtons() {
 const shapeOptions = document.querySelector("#shape-options");
 const shapePicker = document.querySelector("#shape-kind");
 const shapeTypes = new Set(Array.from(shapePicker.querySelectorAll("input"), input => input.value));
-const borderPicker = document.querySelector("#shape-border");
-const fillPicker = document.querySelector("#shape-fill");
-const transparentFill = document.querySelector("#shape-transparent");
-const shapeDefaults = { color: borderPicker.value, fillColor: null };
+const shapeDefaults = { color: "#000000", fillColor: null, strokeWidth: 3, opacity: 0.8 };
+const drawDefaults = { color: "#000000", fillColor: null, strokeWidth: 4, opacity: 1 };
+const shapeWidth = document.querySelector("#shape-width");
+const shapeOpacity = document.querySelector("#shape-opacity");
+const palettes = shapeOptions.querySelectorAll(".shape-colors");
+const swatches = [
+  ["Black", "#000000"], ["White", "#ffffff"], ["Gray", "#bfbfbf"],
+  ["Red", "#ff0000"], ["Lime", "#a5cf36"], ["Yellow", "#ffeb36"],
+  ["Blue", "#2196f3"], ["Purple", "#7b1fa2"], ["Magenta", "#df39ee"],
+];
 
-function syncShapeOptions() {
-  const selected = state.tool === "select" ? getSelectedItem() : null;
-  const shape = selected?.kind === "shape" ? selected.shape : state.tool;
-  const visible = state.pdfDoc && shapeTypes.has(shape);
-  shapeOptions.classList.toggle("hidden", !visible);
-  if (!visible) return;
-  shapePicker.classList.toggle("hidden", !!selected);
-  const style = selected || shapeDefaults;
-  borderPicker.value = style.color;
-  if (style.fillColor) fillPicker.value = style.fillColor;
-  transparentFill.checked = !style.fillColor;
-  shapeOptions.style.setProperty("--shape-border-color", borderPicker.value);
-  shapeOptions.style.setProperty("--shape-fill-color", style.fillColor || "transparent");
-  for (const input of [fillPicker, transparentFill]) input.parentElement.classList.toggle("hidden", shape === "arrow" || shape === "line");
+for (const palette of palettes) {
+  const noneLabel = palette.dataset.property === "fillColor" ? "No fill" : "No stroke";
+  const colors = [[noneLabel, ""], ...swatches];
+  for (const [name, color] of colors) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = name;
+    button.setAttribute("aria-label", name);
+    button.dataset.color = color;
+    if (color) button.style.backgroundColor = color;
+    palette.insertBefore(button, palette.lastElementChild);
+  }
 }
 
-shapeOptions.addEventListener("change", event => {
-  if (shapePicker.contains(event.target)) {
-    setActiveTool(event.target.value);
-    return;
+function hasCornerControls(item) {
+  return item?.kind === "shape" || item?.kind === "redact" || (item?.kind === "draw" && !item.isHighlight);
+}
+
+function selectedPaintItem() {
+  const item = state.tool === "select" ? getSelectedItem() : null;
+  return hasCornerControls(item) ? item : null;
+}
+
+function activePaintStyle() {
+  return selectedPaintItem() || (state.tool === "draw" ? drawDefaults : shapeDefaults);
+}
+
+function syncShapeOptions() {
+  syncCoverTools();
+  const style = activePaintStyle();
+  const shape = style.shape || state.tool;
+  const drawing = state.tool === "draw" || style.kind === "draw";
+  const visible = state.pdfDoc && (drawing || shapeTypes.has(shape));
+  shapeOptions.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  shapeOptions.classList.toggle("draw-options", drawing);
+  shapePicker.parentElement.classList.toggle("hidden", drawing);
+  document.querySelector("#stroke-color-label").textContent = drawing ? "Color" : "Stroke Color";
+  if (!drawing) shapePicker.querySelector(`input[value="${shape}"]`).checked = true;
+  for (const palette of palettes) {
+    const property = palette.dataset.property;
+    const color = style[property] || "";
+    for (const button of palette.querySelectorAll("[data-color]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.color === color));
+    }
+    const none = palette.querySelector('[data-color=""]');
+    const strokePalette = property === "color";
+    none.classList.toggle("hidden", strokePalette && (drawing || ["line", "arrow"].includes(shape)));
+    none.disabled = strokePalette ? !style.fillColor : !style.color;
+    const custom = palette.querySelector(".custom-color");
+    custom.setAttribute("aria-pressed", String(!!color && !swatches.some(([, value]) => value === color)));
+    palette.parentElement.classList.toggle("hidden", property === "fillColor" && ["arrow", "line"].includes(shape));
   }
-  const selected = state.tool === "select" ? getSelectedItem() : null;
-  const style = selected?.kind === "shape" ? selected : shapeDefaults;
-  if (style === selected) pushHistory();
-  if (event.target === borderPicker) style.color = borderPicker.value;
-  else style.fillColor = event.target === transparentFill && transparentFill.checked ? null : fillPicker.value;
+  shapeWidth.disabled = !style.color;
+  shapeWidth.value = style.strokeWidth;
+  shapeOpacity.value = Math.round((style.opacity ?? 1) * 100);
+  for (const slider of [shapeWidth, shapeOpacity]) slider.nextElementSibling.value = slider.value;
+}
+
+function changePaint(property, value) {
+  const style = activePaintStyle();
+  if (style[property] === value) return;
+  if (style.kind) pushHistory();
+  style[property] = value;
   syncShapeOptions();
   redrawAllOverlays();
+}
+
+const colorDialog = document.querySelector("#shape-color-dialog");
+const colorPlane = document.querySelector("#color-plane");
+const colorHue = document.querySelector("#color-hue");
+const colorFormat = document.querySelector("#color-format");
+const rgbFields = [...document.querySelectorAll("#color-rgb input")];
+const hexField = document.querySelector("#color-hex");
+let colorProperty = "color";
+let saturation = 1;
+let brightness = 1;
+
+function colorHex(rgb) {
+  return "#" + rgb.map(channel => channel.toString(16).padStart(2, "0")).join("");
+}
+
+function rgbFromHex(value) {
+  return value.replace("#", "").match(/../g).map(pair => parseInt(pair, 16));
+}
+
+function syncColorControls(rgb, source) {
+  const hex = colorHex(rgb);
+  const marker = document.querySelector("#color-marker");
+  marker.style.left = saturation * 100 + "%";
+  marker.style.top = (1 - brightness) * 100 + "%";
+  colorPlane.style.backgroundColor = `hsl(${colorHue.value} 100% 50%)`;
+  document.querySelector("#color-preview").style.backgroundColor = hex;
+  if (source !== "rgb") rgbFields.forEach((field, i) => { field.value = rgb[i]; });
+  if (source !== "hex") hexField.value = hex;
+}
+
+function setColorFromRgb(rgb, source) {
+  const [r, g, b] = rgb;
+  const max = Math.max(...rgb);
+  const delta = max - Math.min(...rgb);
+  brightness = max / 255;
+  saturation = max ? delta / max : 0;
+  if (delta) {
+    let sector;
+    if (max === r) sector = (g - b) / delta;
+    else if (max === g) sector = 2 + (b - r) / delta;
+    else sector = 4 + (r - g) / delta;
+    colorHue.value = (sector * 60 + 360) % 360;
+  }
+  syncColorControls(rgb, source);
+}
+
+function setColorFromPlane() {
+  const sector = Number(colorHue.value) / 60;
+  function channel(offset) {
+    const k = (offset + sector) % 6;
+    return Math.round(255 * brightness * (1 - saturation * Math.max(0, Math.min(k, 4 - k, 1))));
+  }
+  syncColorControls([channel(5), channel(3), channel(1)]);
+}
+
+function switchColorFormat() {
+  const showHex = colorFormat.value === "HEX";
+  document.querySelector("#color-rgb").hidden = showHex;
+  rgbFields.forEach(field => { field.disabled = showHex; });
+  hexField.parentElement.hidden = !showHex;
+  hexField.disabled = !showHex;
+  if (showHex && !hexField.validity.valid) setColorFromPlane();
+  if (!showHex && rgbFields.some(field => !field.validity.valid)) setColorFromPlane();
+}
+
+function openShapeColor(property) {
+  colorProperty = property;
+  const style = activePaintStyle();
+  colorHue.value = 0;
+  setColorFromRgb(rgbFromHex(style[property] || "#ff0000"));
+  colorFormat.value = "RGB";
+  switchColorFormat();
+  colorDialog.showModal();
+}
+
+function pickColorAt(event) {
+  const rect = colorPlane.getBoundingClientRect();
+  saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  brightness = 1 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  setColorFromPlane();
+}
+
+colorPlane.addEventListener("pointerdown", event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  colorPlane.setPointerCapture(event.pointerId);
+  pickColorAt(event);
+});
+colorPlane.addEventListener("pointermove", event => {
+  if (colorPlane.hasPointerCapture(event.pointerId)) pickColorAt(event);
+});
+colorHue.addEventListener("input", setColorFromPlane);
+colorFormat.addEventListener("change", switchColorFormat);
+for (const field of rgbFields) {
+  field.addEventListener("input", () => {
+    if (rgbFields.every(input => input.validity.valid)) setColorFromRgb(rgbFields.map(input => input.valueAsNumber), "rgb");
+  });
+}
+hexField.addEventListener("input", () => {
+  if (hexField.validity.valid) setColorFromRgb(rgbFromHex(hexField.value), "hex");
+});
+document.querySelector("#color-cancel").addEventListener("click", () => colorDialog.close());
+document.querySelector("#shape-color-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const hex = colorHex(rgbFields.map(field => field.valueAsNumber));
+  changePaint(colorProperty, hex);
+  colorDialog.close();
+});
+
+shapePicker.addEventListener("click", ({ target }) => {
+  if (target.matches('input[type="radio"]')) setActiveTool(target.value);
+});
+
+shapeOptions.addEventListener("click", event => {
+  const custom = event.target.closest(".custom-color");
+  if (custom) openShapeColor(custom.parentElement.dataset.property);
+  const button = event.target.closest("button[data-color]");
+  if (button) changePaint(button.parentElement.dataset.property, button.dataset.color || null);
+});
+shapeOptions.addEventListener("input", ({ target }) => {
+  if (target.type === "range") target.nextElementSibling.value = target.value;
+});
+shapeOptions.addEventListener("change", ({ target }) => {
+  if (target === shapeWidth) changePaint("strokeWidth", Number(target.value));
+  else if (target === shapeOpacity) changePaint("opacity", Number(target.value) / 100);
+});
+document.querySelector("#shape-done").addEventListener("click", () => {
+  const tool = shapeOptions.classList.contains("draw-options") ? "draw" : "shapes";
+  state.selectedId = null;
+  setActiveTool("select");
+  syncHistoryButtons();
+  document.querySelector(`[data-tool="${tool}"]`).focus();
 });
 
 function showAnnotToolbar() { syncShapeOptions(); }
@@ -169,8 +360,8 @@ deleteItemBtn?.addEventListener("click", deleteSelectedItem);
 
 undoBtn.addEventListener("click", () => {
   if (!state.undoStack.length) return;
-  state.redoStack.push(JSON.stringify(state.items));
-  state.items = JSON.parse(state.undoStack.pop());
+  state.redoStack.push(historySnapshot());
+  restoreHistory(state.undoStack.pop());
   state.selectedId = null;
   hideAnnotToolbar();
   syncHistoryButtons();
@@ -180,8 +371,8 @@ undoBtn.addEventListener("click", () => {
 
 redoBtn.addEventListener("click", () => {
   if (!state.redoStack.length) return;
-  state.undoStack.push(JSON.stringify(state.items));
-  state.items = JSON.parse(state.redoStack.pop());
+  state.undoStack.push(historySnapshot());
+  restoreHistory(state.redoStack.pop());
   state.selectedId = null;
   hideAnnotToolbar();
   syncHistoryButtons();
@@ -211,6 +402,7 @@ toolsBar.addEventListener("click", (e) => {
 });
 
 function setActiveTool(tool) {
+  if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
   state.tool = tool;
   document.querySelectorAll(".dock-btn").forEach((b) => {
     const t = b.dataset.toolName || b.dataset.tool;
@@ -292,6 +484,8 @@ backBtn?.addEventListener("click", () => {
   if (!state.pdfDoc) return;
   state.pdfDoc = null;
   state.file = null;
+  state.selectedId = null;
+  syncShapeOptions();
   pagesContainer.innerHTML = "";
   thumbnailsList.innerHTML = "";
   emptyStateEl.classList.remove("hidden");
@@ -545,6 +739,9 @@ async function renderThumbnails() {
     rotBtn.textContent = "↻";
     rotBtn.title = "Rotate 90°";
     rotBtn.onclick = async () => {
+      for (const item of state.items) {
+        if (item.kind === "redact" && item.pageIndex === origIdx) Object.assign(item, rotateCoverRect(item, 90));
+      }
       state.rotations[origIdx] = ((state.rotations[origIdx] || 0) + 90) % 360;
       await renderThumbnails();
       await renderPages();
@@ -652,6 +849,7 @@ async function renderPages() {
 async function renderSelectableTextLayer(page, viewport, container) {
   const textContent = await page.getTextContent();
   container.innerHTML = "";
+  const measure = document.createElement("canvas").getContext("2d");
   for (const item of textContent.items) {
     if (!item.str) continue;
     const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
@@ -662,10 +860,12 @@ async function renderSelectableTextLayer(page, viewport, container) {
     span.style.left = `${tx[4]}px`;
     span.style.top = `${tx[5] - fontHeight}px`;
     span.style.fontSize = `${fontHeight}px`;
-    span.style.fontFamily = "sans-serif";
-    if (Math.abs(angle) > 0.01) {
-      span.style.transform = `rotate(${angle}rad)`;
-    }
+    const family = textContent.styles[item.fontName]?.fontFamily || "sans-serif";
+    span.style.fontFamily = family;
+    measure.font = `${fontHeight}px ${family}`;
+    const measured = measure.measureText(item.str).width;
+    const scaleX = measured && item.width ? item.width * viewport.scale / measured : 1;
+    span.style.transform = `rotate(${angle}rad) scaleX(${scaleX})`;
     container.appendChild(span);
   }
 }
@@ -676,9 +876,13 @@ function hideTextSelectionMenu() {
   pendingSelectionData = null;
 }
 
-document.addEventListener("mouseup", (e) => {
-  if (state.tool !== "select" || state.spacePanning) return;
-  if (textSelectionMenu.contains(e.target)) return;
+textSelectionMenu.addEventListener("pointerdown", event => event.preventDefault());
+document.addEventListener("selectionchange", showTextSelectionMenu);
+document.addEventListener("mouseup", event => {
+  if (!textSelectionMenu.contains(event.target)) showTextSelectionMenu();
+});
+function showTextSelectionMenu() {
+  if (state.tool !== "select" || state.spacePanning || document.querySelector("dialog[open]")) return;
 
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.toString().trim()) {
@@ -700,7 +904,8 @@ document.addEventListener("mouseup", (e) => {
   const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1);
   if (!clientRects.length) return;
 
-  const normRects = clientRects.map((r) => ({
+  const normRects = clientRects.filter((r, i) => !clientRects.slice(0, i).some(other =>
+    other.left === r.left && other.top === r.top && other.width === r.width && other.height === r.height)).map((r) => ({
     x: Math.max(0, Math.min(1, (r.left - layerRect.left) / layerRect.width)),
     y: Math.max(0, Math.min(1, (r.top - layerRect.top) / layerRect.height)),
     width: Math.max(0.004, Math.min(1, r.width / layerRect.width)),
@@ -712,7 +917,7 @@ document.addEventListener("mouseup", (e) => {
   textSelectionMenu.style.left = `${Math.max(12, Math.min(window.innerWidth - 320, firstRect.left))}px`;
   textSelectionMenu.style.top = `${Math.max(54, firstRect.top - 44)}px`;
   textSelectionMenu.classList.remove("hidden");
-});
+}
 
 textSelectionMenu.addEventListener("click", (e) => {
   const btn = e.target.closest("button");
@@ -777,7 +982,7 @@ textSelectionMenu.addEventListener("click", (e) => {
   }
 
   pushHistory();
-  if (action === "redact") {
+  if (action === "redact" || action === "whiteout") {
     for (const r of pendingSelectionData.rects) {
       state.items.push({
         id: uid(),
@@ -787,10 +992,12 @@ textSelectionMenu.addEventListener("click", (e) => {
         y: r.y,
         width: r.width,
         height: r.height,
-        fillColor: "#000000",
+        coverTool: action,
+        fillColor: action === "whiteout" ? "#ffffff" : "#000000",
       });
     }
-    showToast("Redaction added (applied permanently on Export)");
+    state.selectedId = state.items.at(-1).id;
+    syncHistoryButtons();
   } else {
     const defaultColors = {
       highlight: "#ffd54f",
@@ -1648,7 +1855,7 @@ function redrawAllOverlays() {
   });
 }
 
-function drawSmoothStroke(ctx, points, w, h) {
+function drawSmoothStroke(ctx, points, w, h, fillColor) {
   if (points.length < 2) return;
   ctx.beginPath();
   ctx.moveTo(points[0][0] * w, points[0][1] * h);
@@ -1662,6 +1869,10 @@ function drawSmoothStroke(ctx, points, w, h) {
     }
     const last = points[points.length - 1];
     ctx.lineTo(last[0] * w, last[1] * h);
+  }
+  if (fillColor) {
+    ctx.fillStyle = fillColor;
+    ctx.fill();
   }
   ctx.stroke();
 }
@@ -1781,6 +1992,23 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
 
   const resizeGrip = canvas.parentElement.querySelector(".resize-grip");
   if (resizeGrip) resizeGrip.hidden = true;
+  const frame = canvas.parentElement.querySelector(".shape-selection");
+  const selected = selectedPaintItem();
+  if (frame) {
+    frame.hidden = selected?.pageIndex !== pageIdx || state.spacePanning;
+    if (!frame.hidden) {
+      const box = getItemBounds(selected);
+      // Leave room between handles even on a short line or a tiny shape.
+      const padding = 8 + (selected.kind === "draw" ? selected.strokeWidth * state.zoom : 0);
+      const width = Math.min(w, Math.max(44, box.w * w + padding));
+      const height = Math.min(h, Math.max(44, box.h * h + padding));
+      Object.assign(frame.style, {
+        left: Math.max(0, Math.min(w - width, (box.x + box.w / 2) * w - width / 2)) + "px",
+        top: Math.max(0, Math.min(h - height, (box.y + box.h / 2) * h - height / 2)) + "px",
+        width: width + "px", height: height + "px",
+      });
+    }
+  }
   const pageItems = state.items.filter((it) => it.pageIndex === pageIdx);
   const textLayer = canvas.parentElement.querySelector(".text-layer");
   if (textLayer && window.matchMedia("(any-pointer: coarse)").matches) {
@@ -1857,38 +2085,48 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       ctx.globalAlpha = item.isHighlight ? Math.min(0.4, item.opacity ?? 0.35) : (item.opacity ?? 1.0);
-      drawSmoothStroke(ctx, item.points, w, h);
+      drawSmoothStroke(ctx, item.points, w, h, item.fillColor);
     } else if (item.kind === "shape") {
       if (item.fillColor) ctx.fillStyle = item.fillColor;
       ctx.strokeStyle = item.color;
       ctx.lineWidth = item.strokeWidth * state.zoom;
-      const x0 = item.x * w;
-      const y0 = item.y * h;
-      const x1 = (item.x + item.width) * w;
-      const y1 = (item.y + item.height) * h;
+      const angle = item.rotation || 0;
+      const cx = (item.x + item.width / 2) * w;
+      const cy = (item.y + item.height / 2) * h;
+      const sideways = angle % 180 !== 0;
+      const width = sideways ? Math.sign(item.width || 1) * Math.abs(item.height * h) : item.width * w;
+      const height = sideways ? Math.sign(item.height || 1) * Math.abs(item.width * w) : item.height * h;
+      ctx.translate(cx, cy);
+      ctx.rotate(angle * Math.PI / 180);
+      const x0 = -width / 2, x1 = width / 2;
+      const y0 = -height / 2, y1 = height / 2;
+      ctx.beginPath();
       if (item.shape === "rect") {
-        if (item.fillColor) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-        ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+        ctx.rect(x0, y0, x1 - x0, y1 - y0);
+      } else if (item.shape === "rounded_rect") {
+        const radius = Math.min(Math.abs(width), Math.abs(height)) * 0.2;
+        ctx.roundRect(x0, y0, width, height, radius);
       } else if (item.shape === "circle") {
-        ctx.beginPath();
         ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
-        if (item.fillColor) ctx.fill();
-        ctx.stroke();
+      } else if (item.shape === "hexagon") {
+        const dx = (x1 - x0) / 4;
+        const mid = (y0 + y1) / 2;
+        ctx.moveTo(x0, mid);
+        ctx.lineTo(x0 + dx, y0);
+        ctx.lineTo(x1 - dx, y0);
+        ctx.lineTo(x1, mid);
+        ctx.lineTo(x1 - dx, y1);
+        ctx.lineTo(x0 + dx, y1);
+        ctx.closePath();
       } else if (item.shape === "triangle") {
-        ctx.beginPath();
         ctx.moveTo((x0 + x1) / 2, Math.min(y0, y1));
         ctx.lineTo(x1, Math.max(y0, y1));
         ctx.lineTo(x0, Math.max(y0, y1));
         ctx.closePath();
-        if (item.fillColor) ctx.fill();
-        ctx.stroke();
       } else if (item.shape === "line") {
-        ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.lineTo(x1, y1);
-        ctx.stroke();
       } else if (item.shape === "arrow") {
-        ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.lineTo(x1, y1);
         const angle = Math.atan2(y1 - y0, x1 - x0);
@@ -1896,11 +2134,20 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         ctx.lineTo(x1 + head * Math.cos(angle + Math.PI * 0.82), y1 + head * Math.sin(angle + Math.PI * 0.82));
         ctx.moveTo(x1, y1);
         ctx.lineTo(x1 + head * Math.cos(angle - Math.PI * 0.82), y1 + head * Math.sin(angle - Math.PI * 0.82));
-        ctx.stroke();
       }
+      if (item.fillColor) ctx.fill();
+      if (item.color) ctx.stroke();
     } else if (item.kind === "redact") {
-      ctx.fillStyle = item.fillColor === "#ffffff" ? "#ffffff" : "rgba(0, 0, 0, 0.88)";
+      ctx.fillStyle = item.fillColor || "#000000";
       ctx.fillRect(item.x * w, item.y * h, item.width * w, item.height * h);
+      if (item.label) {
+        const [r, g, b] = rgbFromHex(item.fillColor);
+        ctx.fillStyle = 0.299*r + 0.587*g + 0.114*b > 127.5 ? "black" : "white";
+        ctx.font = Math.max(1, Math.min(item.height * h * 0.8, 16 * state.zoom)) + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(item.label, (item.x + item.width / 2) * w, item.y * h, item.width * w);
+      }
       ctx.strokeStyle = item.fillColor === "#ffffff" ? "#94a3b8" : "#ef4444";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
@@ -1934,7 +2181,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       }
     }
 
-    if (item.id && item.id === state.selectedId) {
+    if (item !== selected && item.id && item.id === state.selectedId) {
       ctx.globalAlpha = 1.0;
       const box = getItemBounds(item);
       if (box) {
@@ -2256,20 +2503,61 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
   grip.className = "resize-grip";
   grip.hidden = true;
   wrapper.appendChild(grip);
+  const frame = document.querySelector("#shape-selection-template").content.firstElementChild.cloneNode(true);
+  frame.hidden = true;
+  wrapper.appendChild(frame);
+  frame.addEventListener("click", event => {
+    const action = event.target.closest("button")?.dataset.action;
+    const item = selectedPaintItem();
+    if (item?.pageIndex !== pageIdx) return;
+    if (action === "delete") deleteSelectedItem();
+    if (action === "edit") openShapeColor(item.kind === "redact" ? "fillColor" : "color");
+    if (action === "rotate") {
+      pushHistory();
+      const rect = canvas.getBoundingClientRect();
+      const box = getItemBounds(item);
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      const aspect = rect.width / rect.height;
+      const width = box.h / aspect;
+      const height = box.w * aspect;
+      const scale = 1 / Math.max(1, width, height);
+      const left = Math.max(0, Math.min(1 - width * scale, cx - width * scale / 2));
+      const top = Math.max(0, Math.min(1 - height * scale, cy - height * scale / 2));
+      if (item.kind === "draw") {
+        item.points = item.points.map(([x, y]) => [
+          left + (box.y + box.h - y) * scale / aspect,
+          top + (x - box.x) * scale * aspect,
+        ]);
+      } else {
+        item.width = Math.sign(item.width || 1) * width * scale;
+        item.height = Math.sign(item.height || 1) * height * scale;
+        item.x = left - Math.min(0, item.width);
+        item.y = top - Math.min(0, item.height);
+        if (item.kind === "shape") item.rotation = ((item.rotation || 0) + 90) % 360;
+      }
+      drawOverlay(canvas, pageIdx);
+    }
+  });
+
   let resize = null;
-  grip.addEventListener("pointerdown", (event) => {
+  const startResize = (event) => {
     const item = getSelectedItem();
     if (!item || resize || !["select", "editText"].includes(state.tool) || state.spacePanning) return;
     event.preventDefault();
     event.stopPropagation();
-    grip.setPointerCapture(event.pointerId);
+    event.currentTarget.setPointerCapture(event.pointerId);
     const rect = canvas.getBoundingClientRect();
     resize = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY,
       width: item.width, height: item.height, pageWidth: rect.width, pageHeight: rect.height,
       start: item.kind === "text" || item.kind === "textReplace" ? resizeSnapshot(item) : null,
       changed: false };
-  });
-  grip.addEventListener("pointermove", (event) => {
+    if (item.kind === "draw") {
+      resize.points = item.points;
+      resize.bounds = getItemBounds(item);
+    }
+  };
+  const moveResize = (event) => {
     if (resize?.pointer !== event.pointerId) return;
     const { item, width, height, pageWidth, pageHeight } = resize;
     const dx = (event.clientX - resize.x) / pageWidth;
@@ -2278,6 +2566,14 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       if (!dx && !dy) return;
       pushHistory();
       resize.changed = true;
+    }
+    if (resize.points) {
+      const { x, y, w, h } = resize.bounds;
+      const scaleX = w ? Math.min(1 - x, Math.max(1 / pageWidth, w + dx)) / w : 1;
+      const scaleY = h ? Math.min(1 - y, Math.max(1 / pageHeight, h + dy)) / h : 1;
+      item.points = resize.points.map(([px, py]) => [x + (px - x) * scaleX, y + (py - y) * scaleY]);
+      drawOverlay(canvas, pageIdx);
+      return;
     }
     const bounds = getItemBounds(item);
     if (resize.start) {
@@ -2292,10 +2588,14 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     item.width = width < 0 ? -nextWidth : nextWidth;
     item.height = height < 0 ? -nextHeight : nextHeight;
     drawOverlay(canvas, pageIdx);
-  });
-  grip.addEventListener("lostpointercapture", (event) => {
-    if (resize?.pointer === event.pointerId) resize = null;
-  });
+  };
+  for (const handle of [grip, frame.querySelector('[data-action="resize"]')]) {
+    handle.addEventListener("pointerdown", startResize);
+    handle.addEventListener("pointermove", moveResize);
+    handle.addEventListener("lostpointercapture", event => {
+      if (resize?.pointer === event.pointerId) resize = null;
+    });
+  }
 
   // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
   textLayerDiv.addEventListener("pointerdown", (e) => {
@@ -2342,11 +2642,11 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           : null,
       };
       pushHistory();
-      drawOverlay(canvas, pageIdx);
+      redrawAllOverlays();
     } else if (state.selectedId) {
       state.selectedId = null;
       hideAnnotToolbar();
-      drawOverlay(canvas, pageIdx);
+      redrawAllOverlays();
     }
   });
 
@@ -2580,10 +2880,11 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         kind: "draw",
         pageIndex: pageIdx,
         points: [[nx, ny]],
-        color: state.color,
-        strokeWidth: state.tool === "highlight" ? Math.max(12, state.size) : Math.max(2, state.size / 4),
+        color: state.tool === "highlight" ? state.color : drawDefaults.color,
+        fillColor: state.tool === "highlight" ? null : drawDefaults.fillColor,
+        strokeWidth: state.tool === "highlight" ? Math.max(12, state.size) : drawDefaults.strokeWidth,
         isHighlight: state.tool === "highlight",
-        opacity: state.tool === "highlight" ? 0.35 : 1.0,
+        opacity: state.tool === "highlight" ? 0.35 : drawDefaults.opacity,
       };
       return;
     }
@@ -2600,8 +2901,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         height: 0,
         color: shapeDefaults.color,
         fillColor: ["arrow", "line"].includes(state.tool) ? null : shapeDefaults.fillColor,
-        strokeWidth: Math.max(2, state.size / 5),
-        opacity: 1.0,
+        strokeWidth: shapeDefaults.strokeWidth,
+        opacity: shapeDefaults.opacity,
       };
       return;
     }
@@ -2615,6 +2916,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         y: ny,
         width: 0,
         height: 0,
+        coverTool: state.tool,
         fillColor: state.tool === "whiteout" ? "#ffffff" : "#000000",
       };
       return;
@@ -2815,6 +3117,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     syncHistoryButtons();
     const created = activeDraft;
     activeDraft = null;
+    if (hasCornerControls(created)) {
+      setActiveTool("select");
+      return;
+    }
     drawOverlay(canvas, pageIdx);
     if (state.tool !== "draw" && state.tool !== "highlight") {
       showAnnotToolbar(created, canvas);
@@ -2897,6 +3203,8 @@ searchPrevBtn.addEventListener("click", () => {
 
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
+  if (colorDialog.open || coverDialog.open) return;
+  if (sampleCoverId && e.key === "Escape") stopCoverSampling();
   const active = document.activeElement;
   const isTyping =
     ["INPUT", "TEXTAREA"].includes(active?.tagName) ||
@@ -2966,8 +3274,205 @@ function syncViewportHeight() {
 window.visualViewport?.addEventListener("resize", syncViewportHeight);
 window.visualViewport?.addEventListener("scroll", syncViewportHeight);
 
+function coverTool(item) {
+  return item.coverTool || (item.fillColor === "#ffffff" ? "whiteout" : "redact");
+}
+
+function syncCoverTools() {
+  const item = state.tool === "select" ? getSelectedItem() : null;
+  const selected = item?.kind === "redact";
+  const tool = selected ? coverTool(item) : state.tool;
+  const visible = state.pdfDoc && (tool === "redact" || (tool === "whiteout" && selected));
+  document.querySelector("#cover-tools").classList.toggle("hidden", !visible);
+  document.querySelector("#cover-search").hidden = tool !== "redact";
+  document.querySelector("#cover-sample").hidden = !selected || tool !== "whiteout";
+  document.querySelector("#cover-label-field").hidden = !selected || tool !== "redact";
+  document.querySelector("#cover-copy").hidden = !selected || visiblePages().length < 2;
+  document.querySelector("#cover-label").value = item?.label || "";
+  if (!selected || sampleCoverId !== item.id) stopCoverSampling();
+}
+
+function stopCoverSampling() {
+  sampleCoverId = null;
+  pagesContainer.classList.remove("sampling-color");
+  document.querySelector("#cover-sample").textContent = "Pick page color";
+}
+
+document.querySelector("#cover-sample").onclick = () => {
+  if (sampleCoverId) return stopCoverSampling();
+  sampleCoverId = state.selectedId;
+  pagesContainer.classList.add("sampling-color");
+  document.querySelector("#cover-sample").textContent = "Cancel color pick";
+  showToast("Tap a color on the PDF page");
+};
+
+pagesContainer.addEventListener("pointerdown", event => {
+  if (!sampleCoverId) return;
+  const canvas = event.target.closest(".page-wrapper")?.querySelector(".pdf-canvas");
+  if (!canvas) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
+  const y = Math.floor((event.clientY - rect.top) * canvas.height / rect.height);
+  const rgb = canvas.getContext("2d").getImageData(Math.min(canvas.width-1, Math.max(0,x)), Math.min(canvas.height-1, Math.max(0,y)), 1, 1).data;
+  stopCoverSampling();
+  changePaint("fillColor", colorHex(Array.from(rgb.slice(0, 3))));
+}, true);
+
+document.querySelector("#cover-label").onchange = event => changePaint("label", event.target.value.trim());
+
+function rotateCoverRect(item, degrees) {
+  let { x, y, width, height } = item;
+  for (let angle = (degrees % 360 + 360) % 360; angle > 0; angle -= 90) {
+    [x, y, width, height] = [1 - y - height, x, height, width];
+  }
+  return { x: Math.max(0, x), y: Math.max(0, y), width, height };
+}
+
+const coverDialog = document.querySelector("#cover-dialog");
+const coverList = document.querySelector("#cover-list");
+const coverQuery = document.querySelector("#cover-query");
+const coverStatus = document.querySelector("#cover-status");
+const coverApply = document.querySelector("#cover-apply");
+let coverMode;
+let coverChoices = [];
+let searchVersion = 0;
+
+function showCoverDialog(mode, title, applyLabel) {
+  coverMode = mode;
+  coverChoices = [];
+  coverList.replaceChildren();
+  coverStatus.textContent = "";
+  document.querySelector("#cover-title").textContent = title;
+  document.querySelector("#cover-query-form").hidden = mode !== "search";
+  coverApply.textContent = applyLabel;
+  coverApply.disabled = mode !== "review";
+  coverDialog.showModal();
+}
+
+function coverChoice(value, text, checked, preview) {
+  const row = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  row.append(input);
+  if (preview) row.append(preview);
+  row.append(document.createTextNode(text));
+  coverList.append(row);
+  coverChoices.push({ input, value });
+}
+
+coverList.onchange = () => {
+  coverApply.disabled = coverMode !== "review" && !coverChoices.some(choice => choice.input.checked);
+};
+document.querySelector("#cover-cancel").onclick = () => coverDialog.close();
+coverDialog.addEventListener("close", () => { if (!coverDialog.open) searchVersion++; });
+
+document.querySelector("#cover-copy").onclick = () => {
+  const item = getSelectedItem();
+  if (!item) return;
+  showCoverDialog("copy", "Copy box to pages", "Copy");
+  visiblePages().forEach((page, index) => {
+    if (page !== item.pageIndex) coverChoice(page, "Page " + (index + 1), false);
+  });
+};
+
+document.querySelector("#cover-search").onclick = () => {
+  showCoverDialog("search", "Find and redact", "Redact selected");
+  coverQuery.value = "";
+  coverQuery.focus();
+};
+coverQuery.oninput = () => {
+  searchVersion++;
+  coverChoices = [];
+  coverList.replaceChildren();
+  coverApply.disabled = true;
+  coverStatus.textContent = "";
+};
+document.querySelector("#cover-query-form").onsubmit = async event => {
+  event.preventDefault();
+  coverQuery.oninput();
+  const version = searchVersion;
+  const query = coverQuery.value.trim();
+  if (!query) return;
+  coverStatus.textContent = "Searching…";
+  const data = new FormData();
+  data.append("file", state.file);
+  data.append("query", query);
+  try {
+    const res = await fetch("/api/pdf/redaction-matches", { method: "POST", body: data });
+    if (!res.ok) throw new Error();
+    const { matches } = await res.json();
+    if (version !== searchVersion || !coverDialog.open) return;
+    const pages = visiblePages();
+    for (const match of matches) {
+      const index = pages.indexOf(match.pageIndex);
+      if (index < 0) continue;
+      const rect = rotateCoverRect(match, state.rotations[match.pageIndex] || 0);
+      coverChoice({ pageIndex: match.pageIndex, ...rect }, `Page ${index + 1} · ${match.context}`, false, coverPreview({ ...rect, pageIndex: match.pageIndex, fillColor: "#ef444455" }));
+    }
+    coverStatus.textContent = coverChoices.length ? `${coverChoices.length} matches. Choose which to redact.` : "No matching text found.";
+  } catch {
+    if (version === searchVersion) coverStatus.textContent = "Search failed. Try again.";
+  }
+};
+
+function coverPreview(item) {
+  const pdf = pagesContainer.querySelector(`.page-wrapper[data-page="${item.pageIndex}"] .pdf-canvas`);
+  const preview = document.createElement("canvas");
+  preview.width = 120;
+  preview.height = pdf ? Math.max(1, Math.round(120 * pdf.height / pdf.width)) : 160;
+  const ctx = preview.getContext("2d");
+  if (pdf) ctx.drawImage(pdf, 0, 0, preview.width, preview.height);
+  const x = item.x * preview.width, y = item.y * preview.height;
+  const w = item.width * preview.width, h = item.height * preview.height;
+  ctx.fillStyle = item.fillColor;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "#dc2626";
+  ctx.strokeRect(x, y, w, Math.max(1, h));
+  return preview;
+}
+
+function reviewCovers(items) {
+  showCoverDialog("review", "Review before saving", "Save PDF");
+  coverStatus.textContent = "Checked areas will be removed from the saved PDF. Uncheck any area to keep its content.";
+  const pages = visiblePages();
+  for (const item of items) {
+    const name = coverTool(item) === "whiteout" ? "Whiteout" : "Redact";
+    coverChoice(item.id, `Page ${pages.indexOf(item.pageIndex) + 1} · ${name}${item.label ? " · " + item.label : ""}`, true, coverPreview(item));
+  }
+}
+
+coverApply.onclick = () => {
+  const choices = coverChoices.filter(entry => entry.input.checked).map(entry => entry.value);
+  coverDialog.close();
+  if (coverMode === "review") {
+    exportPdf(new Set(choices));
+    return;
+  }
+  if (!choices.length) return;
+  const source = getSelectedItem();
+  pushHistory();
+  const additions = coverMode === "copy"
+    ? choices.map(pageIndex => ({ ...source, id: uid(), pageIndex }))
+    : choices.map(rect => ({ ...rect, id: uid(), kind: "redact", coverTool: "redact", fillColor: "#000000" }));
+  state.items.push(...additions);
+  state.selectedId = additions[0].id;
+  setActiveTool("select");
+  syncHistoryButtons();
+  showToast(`${additions.length} ${additions.length === 1 ? "box" : "boxes"} added`);
+};
+
+
 // Export PDF
-exportBtn.addEventListener("click", async () => {
+exportBtn.addEventListener("click", () => {
+  const items = state.items.filter(it => it.kind === "redact" && !state.deleted.has(it.pageIndex));
+  if (items.length) reviewCovers(items);
+  else exportPdf(new Set());
+});
+
+async function exportPdf(coverIds) {
   if (!state.file) return;
   exportBtn.disabled = true;
   exportBtn.textContent = "Exporting...";
@@ -3046,6 +3551,7 @@ exportBtn.addEventListener("click", async () => {
         .map((it) => ({
           page_index: it.pageIndex,
           points: it.points,
+          fill_color: it.fillColor || null,
           color: it.color,
           stroke_width: it.strokeWidth,
           opacity: it.opacity ?? 1.0,
@@ -3056,6 +3562,7 @@ exportBtn.addEventListener("click", async () => {
         .map((it) => ({
           page_index: it.pageIndex,
           shape: it.shape,
+          rotation: it.rotation || 0,
           x: it.x,
           y: it.y,
           width: it.width,
@@ -3076,13 +3583,11 @@ exportBtn.addEventListener("click", async () => {
           data_url: it.dataUrl,
         })),
       redactions: state.items
-        .filter((it) => it.kind === "redact")
-        .map((it) => ({
+        .filter(it => it.kind === "redact" && coverIds.has(it.id))
+        .map(it => ({
           page_index: it.pageIndex,
-          x: it.x,
-          y: it.y,
-          width: it.width,
-          height: it.height,
+          ...rotateCoverRect(it, -(state.rotations[it.pageIndex] || 0)),
+          label: it.label || "",
           fill_color: it.fillColor || "#000000",
         })),
     };
@@ -3113,9 +3618,9 @@ exportBtn.addEventListener("click", async () => {
     showToast(`Export failed: ${err.message}`, 4000);
   } finally {
     exportBtn.disabled = false;
-    exportBtn.textContent = "Export PDF";
+    exportBtn.textContent = "Save";
   }
-});
+}
 
 async function openLinkedPdf() {
   const source = new URLSearchParams(location.search).get("pdf");

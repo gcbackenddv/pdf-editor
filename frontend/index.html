@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=29" />
+  <link rel="stylesheet" href="/styles.css?v=36" />
 </head>
 <body>
   <div class="app-shell">
@@ -89,43 +89,116 @@
       <button id="next-page-btn" class="circle-nav-btn" title="Next Page">›</button>
     </div>
 
+    <dialog id="shape-color-dialog" aria-labelledby="shape-color-title">
+      <form method="dialog" id="shape-color-form">
+        <h2 id="shape-color-title">Choose A Color</h2>
+        <div id="color-plane" aria-label="Saturation and brightness" role="group">
+          <span id="color-marker"></span>
+        </div>
+        <div class="hue-row">
+          <span id="color-preview" aria-hidden="true"></span>
+          <input id="color-hue" type="range" min="0" max="360" aria-label="Hue">
+        </div>
+        <div class="color-values">
+          <select id="color-format" aria-label="Color format"><option>RGB</option><option>HEX</option></select>
+          <div id="color-rgb">
+            <label>R<input aria-label="Red" type="number" min="0" max="255" required></label>
+            <label>G<input aria-label="Green" type="number" min="0" max="255" required></label>
+            <label>B<input aria-label="Blue" type="number" min="0" max="255" required></label>
+          </div>
+          <label id="hex-field" hidden>HEX<input id="color-hex" pattern="#?[a-fA-F0-9]{6}" maxlength="7" required disabled></label>
+        </div>
+        <div class="color-actions">
+          <button type="button" id="color-cancel">Cancel</button>
+          <button type="submit">Done</button>
+        </div>
+      </form>
+    </dialog>
+
+    <template id="shape-selection-template">
+      <div class="shape-selection" role="group" aria-label="Selection controls">
+        <button type="button" data-action="delete" aria-label="Delete selection" title="Delete selection">
+          <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+        <button type="button" data-action="edit" aria-label="Edit color" title="Edit color">
+          <svg viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L20 8l-4-4Z M14 6l4 4"/></svg>
+        </button>
+        <button type="button" data-action="rotate" aria-label="Rotate selection clockwise" title="Rotate 90° clockwise">
+          <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+        </button>
+        <button type="button" data-action="resize" aria-label="Resize selection" title="Drag to resize">
+          <svg viewBox="0 0 24 24"><path d="m4 4 16 16M4 10V4h6m10 10v6h-6"/></svg>
+        </button>
+      </div>
+    </template>
+
+    <div id="cover-tools" class="hidden" role="toolbar" aria-label="Whiteout and Redact">
+      <button id="cover-search">Find &amp; redact</button>
+      <button id="cover-sample">Pick page color</button>
+      <label id="cover-label-field">Label <input id="cover-label" maxlength="120" placeholder="Optional label"></label>
+      <button id="cover-copy">Copy to pages</button>
+    </div>
+    <dialog id="cover-dialog" aria-labelledby="cover-title">
+      <h2 id="cover-title"></h2>
+      <form id="cover-query-form" hidden>
+        <input id="cover-query" type="search" maxlength="256" aria-label="Text to redact" placeholder="Name, number or text" required>
+        <button>Find</button>
+      </form>
+      <p id="cover-status" aria-live="polite"></p>
+      <div id="cover-list"></div>
+      <div class="cover-actions"><button id="cover-cancel">Cancel</button><button id="cover-apply"></button></div>
+    </dialog>
+
     <!-- Bottom Tool Dock (matches reference image 4) -->
     <div id="shape-options" class="shape-options hidden">
-      <div id="shape-kind" role="radiogroup" aria-label="Shape">
-        <label title="Rectangle">
-          <input type="radio" name="shape-kind" value="rect" aria-label="Rectangle" checked>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1"/></svg>
-        </label>
-        <label title="Ellipse">
-          <input type="radio" name="shape-kind" value="circle" aria-label="Ellipse">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="7"/></svg>
-        </label>
-        <label title="Line">
-          <input type="radio" name="shape-kind" value="line" aria-label="Line">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4"/></svg>
-        </label>
-        <label title="Triangle">
-          <input type="radio" name="shape-kind" value="triangle" aria-label="Triangle">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 17H2Z"/></svg>
-        </label>
-        <label title="Arrow">
-          <input type="radio" name="shape-kind" value="arrow" aria-label="Arrow">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4m-9 0h9v9"/></svg>
-        </label>
-      </div>
-      <div class="shape-paint" role="group" aria-label="Shape colors">
-        <label class="paint-control" title="Choose border color">
-          <input id="shape-border" type="color" value="#2563eb" aria-label="Border color">
-          <span class="paint-chip"><i class="paint-swatch border-swatch" aria-hidden="true"></i>Border</span>
-        </label>
-        <label class="paint-control" title="Choose fill color">
-          <input id="shape-fill" type="color" value="#bfdbfe" aria-label="Fill color">
-          <span class="paint-chip"><i class="paint-swatch fill-swatch" aria-hidden="true"></i>Fill</span>
-        </label>
-        <label class="paint-control" title="Toggle transparent fill">
-          <input id="shape-transparent" type="checkbox" checked>
-          <span class="paint-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m6.4 17.6 11.2-11.2"/></svg>No fill</span>
-        </label>
+      <div class="shape-panel">
+        <button id="shape-done" title="Done" aria-label="Finish editing">✓</button>
+        <section><strong>Shape Type</strong>
+          <div id="shape-kind" role="radiogroup" aria-label="Shape">
+            <label title="Line">
+              <input type="radio" name="shape-kind" value="line" aria-label="Line">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/></svg>
+            </label>
+            <label title="Hexagon">
+              <input type="radio" name="shape-kind" value="hexagon" aria-label="Hexagon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 12 5-9h10l5 9-5 9H7Z"/></svg>
+            </label>
+            <label title="Rectangle">
+              <input type="radio" name="shape-kind" value="rect" aria-label="Rectangle">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1"/></svg>
+            </label>
+            <label title="Rounded rectangle">
+              <input type="radio" name="shape-kind" value="rounded_rect" aria-label="Rounded rectangle">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4"/></svg>
+            </label>
+            <label title="Ellipse">
+              <input type="radio" name="shape-kind" value="circle" aria-label="Ellipse" checked>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="9"/></svg>
+            </label>
+            <label title="Arrow">
+              <input type="radio" name="shape-kind" value="arrow" aria-label="Arrow">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 20 4m-9 0h9v9"/></svg>
+            </label>
+            <label title="Triangle">
+              <input type="radio" name="shape-kind" value="triangle" aria-label="Triangle">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 17H2Z"/></svg>
+            </label>
+          </div>
+        </section>
+        <section><strong id="stroke-color-label">Stroke Color</strong>
+          <div class="shape-colors" data-property="color" role="group" aria-label="Stroke color">
+            <button type="button" class="custom-color" title="Custom stroke color" aria-label="Custom stroke color" aria-haspopup="dialog"></button>
+          </div>
+        </section>
+        <section><strong>Fill Color</strong>
+          <div class="shape-colors" data-property="fillColor" role="group" aria-label="Fill color">
+            <button type="button" class="custom-color" title="Custom fill color" aria-label="Custom fill color" aria-haspopup="dialog"></button>
+          </div>
+        </section>
+        <div class="shape-sliders">
+          <label>Thickness <input id="shape-width" type="range" min="1" max="50" step="0.5"><output for="shape-width"></output></label>
+          <label>Opacity <input id="shape-opacity" type="range" min="5" max="100"><output for="shape-opacity"></output></label>
+        </div>
       </div>
     </div>
     <nav class="bottom-dock" id="tools-bar">
@@ -213,6 +286,7 @@
     <button data-action="highlight">Highlight</button>
     <button data-action="underline">Underline</button>
     <button data-action="strikeout">Strike</button>
+    <button data-action="whiteout">Whiteout</button>
     <button data-action="redact" class="danger">Redact</button>
     <button data-action="copy">Copy</button>
   </div>
@@ -234,6 +308,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=27"></script>
+  <script type="module" src="/app.js?v=37"></script>
 </body>
 </html>
