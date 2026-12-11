@@ -1,0 +1,302 @@
+const fonts = [
+  ['Signature', '"Snell Roundhand", "Segoe Script", "Z003", cursive', 'normal'],
+  ['Classic', 'Georgia, "Times New Roman", serif', 'italic'],
+  ['Handwritten', '"Bradley Hand", "Comic Sans MS", cursive', 'normal'],
+  ['Formal', 'Palatino, "Book Antiqua", serif', 'italic'],
+  ['Modern', '"Trebuchet MS", sans-serif', 'normal'],
+  ['Typewriter', '"Courier New", monospace', 'italic'],
+];
+const inks = ['#000000', '#ffffff', '#bdbdbd', '#ff1515', '#a3ce35', '#2196f3', '#df41ed', '#ff9900'];
+
+export function setupSigning(onPlace) {
+  const dialog = document.querySelector('#signature-modal');
+  const el = id => dialog.querySelector('#' + id);
+  const pad = el('signature-pad');
+  const entry = el('sig-entry');
+  const size = el('sig-size');
+  const pen = el('sig-width');
+  const preview = el('sig-preview');
+  const done = el('sig-use-btn');
+  const styles = {
+    type: { text: '', size: 24, weight: 400, color: inks[0], font: 0 },
+    date: { text: '', size: 10, weight: 400, color: inks[0], font: 4 },
+  };
+  let mode = 'draw';
+  let drawColor = inks[0];
+  let photo = null;
+  let fileVersion = 0;
+  let pointer = null;
+  let strokes = [];
+  let editingId = null;
+
+  function choice(container, group, value, label, accessibleName, update) {
+    const wrapper = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = group;
+    input.value = value;
+    input.setAttribute('aria-label', accessibleName);
+    input.addEventListener('change', () => update(value));
+    const span = document.createElement('span');
+    span.textContent = label;
+    wrapper.append(input, span);
+    container.append(wrapper);
+    return span;
+  }
+
+  fonts.forEach(([name, family, style], index) => {
+    const span = choice(el('sig-fonts'), 'signature-font', index, 'Your Name', name, value => {
+      styles.type.font = value;
+      refresh();
+    });
+    span.style.fontFamily = family;
+    span.style.fontStyle = style;
+  });
+  for (const weight of [300, 400, 600, 800]) {
+    const span = choice(dialog.querySelector('.sig-weights'), 'signature-weight', weight, 'Aa', 'Weight ' + weight, value => {
+      styles[mode].weight = value;
+      refresh();
+    });
+    span.style.fontWeight = weight;
+  }
+  for (const color of inks) {
+    const span = choice(dialog.querySelector('.sig-colors'), 'signature-ink', color, '', color, value => {
+      if (mode === 'draw') {
+        drawColor = value;
+        for (const stroke of strokes) stroke.color = value;
+        paintPad();
+      } else {
+        styles[mode].color = value;
+      }
+      refresh();
+    });
+    span.style.backgroundColor = color;
+  }
+
+  function refresh() {
+    const textStyle = styles[mode];
+    done.disabled = mode === 'draw' ? !strokes.length : textStyle ? !textStyle.text.trim() : !photo;
+    if (textStyle) {
+      const [, family, style] = fonts[textStyle.font];
+      Object.assign(preview.style, {fontFamily: family, fontStyle: style, fontWeight: textStyle.weight,
+        fontSize: textStyle.size + 'pt', color: textStyle.color});
+      preview.textContent = textStyle.text;
+      size.nextElementSibling.value = textStyle.size + ' pt';
+      el('sig-fonts').querySelectorAll('span').forEach(span => { span.textContent = textStyle.text || 'Your Name'; });
+      dialog.querySelector(`[name="signature-weight"][value="${textStyle.weight}"]`).checked = true;
+      dialog.querySelector(`[name="signature-font"][value="${textStyle.font}"]`).checked = true;
+    }
+    const ink = textStyle?.color || drawColor;
+    dialog.querySelector(`[name="signature-ink"][value="${ink}"]`).checked = true;
+  }
+
+  function switchMode(next) {
+    fileVersion++;
+    pointer = null;
+    mode = next;
+    const importing = mode === 'import' || mode === 'stamp';
+    const textStyle = styles[mode];
+    dialog.dataset.mode = mode;
+    el('sig-title').textContent = mode === 'stamp' ? 'Select File' : mode === 'date' ? 'Date' : 'Draw Signature';
+    el('sig-tabs').hidden = mode === 'stamp' || mode === 'date';
+    for (const button of el('sig-tabs').children) button.setAttribute('aria-pressed', button.dataset.mode === mode);
+    el('sig-drawing').hidden = mode !== 'draw';
+    el('sig-clear').hidden = mode !== 'draw';
+    el('sig-import').hidden = !importing;
+    el('sig-import-title').hidden = mode === 'stamp';
+    el('sig-typing').hidden = !textStyle;
+    el('sig-colors').hidden = importing;
+    el('sig-fonts').hidden = mode === 'date';
+    el('sig-preview-section').hidden = mode === 'date';
+    el('sig-entry-label').textContent = mode === 'date' ? 'Date' : 'Enter your name';
+    el('sig-error').textContent = '';
+    if (textStyle) {
+      entry.value = textStyle.text;
+      size.value = textStyle.size;
+    }
+    refresh();
+    if (mode === 'draw' && dialog.open) paintPad();
+  }
+
+  function paintPad() {
+    if (!dialog.open || mode !== 'draw') return;
+    const w = Math.max(1, pad.clientWidth), h = Math.max(1, pad.clientHeight);
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const width = Math.round(w * dpr), height = Math.round(h * dpr);
+    if (pad.width !== width || pad.height !== height) { pad.width = width; pad.height = height; }
+    const ctx = pad.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    for (const stroke of strokes) {
+      const [first, ...rest] = stroke.points;
+      ctx.fillStyle = ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.width;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (!rest.length) {
+        ctx.arc(first.x * w, first.y * h, stroke.width / 2, 0, 2 * Math.PI);
+        ctx.fill();
+      } else {
+        ctx.moveTo(first.x * w, first.y * h);
+        for (const p of rest) ctx.lineTo(p.x * w, p.y * h);
+        ctx.stroke();
+      }
+    }
+  }
+  new ResizeObserver(paintPad).observe(pad);
+
+  function point(e) {
+    const r = pad.getBoundingClientRect();
+    return {x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height};
+  }
+  pad.onpointerdown = event => {
+    if (pointer !== null || event.button !== 0) return;
+    pointer = event.pointerId;
+    pad.setPointerCapture(pointer);
+    strokes.push({color: drawColor, width: Number(pen.value), points: [point(event)]});
+    paintPad();
+    refresh();
+  };
+  function extend(event) {
+    if (event.pointerId !== pointer) return;
+    const samples = event.getCoalescedEvents?.() || [];
+    const points = strokes.at(-1).points;
+    for (const sample of [...samples, event]) {
+      const next = point(sample);
+      const last = points.at(-1);
+      if (next.x !== last.x || next.y !== last.y) points.push(next);
+    }
+    paintPad();
+  }
+  pad.onpointermove = extend;
+  pad.onpointerup = extend;
+  pad.onlostpointercapture = () => { pointer = null; };
+  el('sig-clear').onclick = () => { strokes.length = 0; paintPad(); refresh(); };
+  pen.oninput = () => {
+    pen.nextElementSibling.value = pen.value;
+    for (const stroke of strokes) stroke.width = Number(pen.value);
+    paintPad();
+  };
+
+  function croppedDrawing() {
+    // Trim the transparent margins so the placed box follows the ink.
+    const pixels = pad.getContext('2d').getImageData(0, 0, pad.width, pad.height).data;
+    let left = pad.width, top = pad.height, right = -1, bottom = -1;
+    for (let y = 0; y < pad.height; y++) {
+      for (let x = 0; x < pad.width; x++) {
+        if (!pixels[(y * pad.width + x) * 4 + 3]) continue;
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+    }
+    if (right < left) return null;
+    const result = document.createElement('canvas');
+    result.width = right - left + 1; result.height = bottom - top + 1;
+    result.getContext('2d').drawImage(pad, -left, -top);
+    return result;
+  }
+
+  function typedMark(style) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const [, family, slant] = fonts[style.font];
+    const font = `${slant} ${style.weight} ${style.size}px ${family}`;
+    ctx.font = font;
+    const text = style.text.trim();
+    const metrics = ctx.measureText(text);
+    const left = Math.max(0, metrics.actualBoundingBoxLeft);
+    const ascent = Math.max(1, metrics.actualBoundingBoxAscent);
+    const widthPt = Math.ceil(left + Math.max(metrics.width, metrics.actualBoundingBoxRight) + 4);
+    const scale = Math.min(4, 4096 / widthPt);
+    canvas.width = Math.ceil(widthPt * scale);
+    canvas.height = Math.ceil((ascent + Math.max(1, metrics.actualBoundingBoxDescent) + 4) * scale);
+    ctx.scale(scale, scale);
+    ctx.font = font;
+    ctx.fillStyle = style.color;
+    ctx.fillText(text, left + 2, ascent + 2);
+    return {canvas, widthPt};
+  }
+
+  for (const input of [el('sig-gallery'), el('sig-camera')]) {
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      const version = ++fileVersion;
+      const url = URL.createObjectURL(file);
+      photo = null;
+      el('sig-photo').hidden = true;
+      refresh();
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        if (version !== fileVersion || !dialog.open) return;
+        const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        photo = {dataUrl: canvas.toDataURL(), aspect: canvas.width / canvas.height};
+        el('sig-photo').src = photo.dataUrl;
+        el('sig-photo').hidden = false;
+        el('sig-error').textContent = '';
+      } catch {
+        if (version === fileVersion) el('sig-error').textContent = 'Could not open this image. Try a PNG or JPEG.';
+      } finally {
+        URL.revokeObjectURL(url);
+        refresh();
+      }
+    };
+  }
+  size.oninput = () => { styles[mode].size = Number(size.value); refresh(); };
+  entry.oninput = () => { styles[mode].text = entry.value; refresh(); };
+  el('sig-tabs').onclick = event => {
+    if (event.target.dataset.mode) switchMode(event.target.dataset.mode);
+  };
+  el('sig-back').onclick = () => dialog.close();
+  dialog.onclose = () => { fileVersion++; pointer = null; };
+  done.onclick = () => {
+    let image = photo;
+    const settings = {mode};
+    if (styles[mode]) {
+      const {canvas, widthPt} = typedMark(styles[mode]);
+      settings.style = {...styles[mode]};
+      image = {widthPt, aspect: canvas.width / canvas.height, dataUrl: canvas.toDataURL()};
+    } else if (mode === 'draw') {
+      const canvas = croppedDrawing();
+      if (!canvas) return;
+      Object.assign(settings, {strokes: structuredClone(strokes), ink: drawColor, penWidth: pen.value});
+      image = {aspect: canvas.width / canvas.height, dataUrl: canvas.toDataURL()};
+    }
+    if (!image) return;
+    const name = mode === 'date' ? 'date' : mode === 'stamp' ? 'stamp' : 'signature';
+    dialog.close();
+    onPlace({...image, name, settings}, editingId);
+  };
+  return {
+    open(tool, item = null) {
+      editingId = item?.id || null;
+      const saved = item?.signMark;
+      const next = saved?.mode || (tool === 'sign' ? 'draw' : tool);
+      photo = null;
+      el('sig-photo').hidden = true;
+      if (saved?.style) styles[next] = {...saved.style};
+      if (saved?.mode === 'draw') {
+        strokes = structuredClone(saved.strokes);
+        drawColor = saved.ink;
+        pen.value = saved.penWidth;
+        pen.nextElementSibling.value = pen.value;
+      }
+      if (saved && (next === 'import' || next === 'stamp')) {
+        photo = {dataUrl: item.dataUrl, aspect: saved.aspect};
+        el('sig-photo').src = photo.dataUrl;
+        el('sig-photo').hidden = false;
+      }
+      if (next === 'date' && !styles.date.text) styles.date.text = new Date().toLocaleDateString('en-GB');
+      switchMode(next);
+      dialog.showModal();
+      if (mode === 'draw') paintPad();
+    },
+  };
+}

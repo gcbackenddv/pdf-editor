@@ -1,3 +1,4 @@
+import { setupSigning } from "/signing.js?v=3";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -12,7 +13,7 @@ const state = {
   color: "#2563eb",
   size: 16,
   pendingImageDataUrl: null,
-  pendingSignatureDataUrl: null,
+  pendingMark: null,
   pageOrder: [],
   rotations: {},
   deleted: new Set(),
@@ -78,11 +79,6 @@ const searchNextBtn = document.getElementById("search-next-btn");
 const searchCloseBtn = document.getElementById("search-close-btn");
 
 const textSelectionMenu = document.getElementById("text-selection-menu");
-const signatureModal = document.getElementById("signature-modal");
-const signaturePad = document.getElementById("signature-pad");
-const sigCloseBtn = document.getElementById("sig-close-btn");
-const sigClearBtn = document.getElementById("sig-clear-btn");
-const sigUseBtn = document.getElementById("sig-use-btn");
 const toastEl = document.getElementById("toast");
 
 let pendingSelectionData = null;
@@ -126,6 +122,7 @@ function syncHistoryButtons() {
   if (deleteItemBtn) deleteItemBtn.disabled = !state.selectedId;
 }
 
+let editingShapeId = null;
 const shapeOptions = document.querySelector("#shape-options");
 const shapePicker = document.querySelector("#shape-kind");
 const shapeTypes = new Set(Array.from(shapePicker.querySelectorAll("input"), input => input.value));
@@ -155,7 +152,7 @@ for (const palette of palettes) {
 }
 
 function hasCornerControls(item) {
-  return item?.kind === "shape" || item?.kind === "redact" || (item?.kind === "draw" && !item.isHighlight);
+  return item?.kind === "image" || item?.kind === "shape" || item?.kind === "redact" || (item?.kind === "draw" && !item.isHighlight);
 }
 
 function selectedPaintItem() {
@@ -170,6 +167,9 @@ function activePaintStyle() {
 function syncShapeOptions() {
   syncCoverTools();
   const style = activePaintStyle();
+  if (editingShapeId !== style.id) editingShapeId = null;
+  const editing = editingShapeId !== null;
+  document.querySelector("#shape-type-label").textContent = editing ? "Edit shape" : "Shape Type";
   const shape = style.shape || state.tool;
   const drawing = state.tool === "draw" || style.kind === "draw";
   const visible = state.pdfDoc && (drawing || shapeTypes.has(shape));
@@ -316,7 +316,21 @@ document.querySelector("#shape-color-form").addEventListener("submit", event => 
 });
 
 shapePicker.addEventListener("click", ({ target }) => {
-  if (target.matches('input[type="radio"]')) setActiveTool(target.value);
+  if (!target.matches('input[type="radio"]')) return;
+  const item = selectedPaintItem();
+  if (!editingShapeId || item?.id !== editingShapeId) {
+    setActiveTool(target.value);
+    return;
+  }
+  if (item.shape === target.value) return;
+  pushHistory();
+  item.shape = target.value;
+  if (item.shape === "line" || item.shape === "arrow") {
+    item.fillColor = null;
+    item.color ||= "#000000";
+  }
+  syncShapeOptions();
+  redrawAllOverlays();
 });
 
 shapeOptions.addEventListener("click", event => {
@@ -388,10 +402,11 @@ toolsBar.addEventListener("click", (e) => {
   const tool = btn.dataset.toolName || btn.dataset.tool;
 
   if (tool === "signature") {
-    openSignatureModal();
+    if (state.pdfDoc) startSigning();
     return;
   }
   if (tool === "image") {
+    replacementImage = null;
     imageUpload.click();
     return;
   }
@@ -481,6 +496,7 @@ backBtn?.addEventListener("click", () => {
     activeEditorSession.cancel();
     return;
   }
+  if (appShell.classList.contains("signing")) { endSigning(); return; }
   if (!state.pdfDoc) return;
   state.pdfDoc = null;
   state.file = null;
@@ -518,11 +534,32 @@ window.addEventListener("pointerup", () => {
 });
 
 // Image upload
+let replacementImage = null;
+imageUpload.addEventListener("cancel", () => { replacementImage = null; });
 imageUpload.addEventListener("change", (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
+  const target = replacementImage;
+  replacementImage = null;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onerror = () => showToast("Could not read the image");
+  reader.onload = async () => {
+    if (target) {
+      const img = new Image();
+      img.src = reader.result;
+      try {
+        await img.decode();
+      } catch {
+        showToast("Could not open this image");
+        return;
+      }
+      if (!state.items.includes(target)) return;
+      pushHistory();
+      target.dataUrl = reader.result;
+      target._img = img;
+      redrawAllOverlays();
+      return;
+    }
     state.pendingImageDataUrl = reader.result;
     setActiveTool("image");
     showToast("Click on a page to place the image");
@@ -531,71 +568,63 @@ imageUpload.addEventListener("change", (e) => {
   imageUpload.value = "";
 });
 
-// Smooth Signature Pad (quadratic bezier)
-const sigCtx = signaturePad.getContext("2d");
-let signingPointer = null;
-let previousPoint = null;
-let hasSignature = false;
-
-function openSignatureModal() {
-  signatureModal.classList.remove("hidden");
-  sigUseBtn.disabled = !hasSignature;
+const signDock = document.querySelector("#sign-dock");
+const signDone = document.querySelector("#sign-done");
+function signMarkSettings(mark) {
+  return {...mark.settings, name: mark.name, aspect: mark.aspect, widthPt: mark.widthPt};
 }
 
-sigCloseBtn.addEventListener("click", () => signatureModal.classList.add("hidden"));
-sigClearBtn.addEventListener("click", () => {
-  sigCtx.clearRect(0, 0, signaturePad.width, signaturePad.height);
-  hasSignature = false;
-  sigUseBtn.disabled = true;
-});
-
-function signaturePoint(event) {
-  const rect = signaturePad.getBoundingClientRect();
-  return {
-    x: (event.clientX - rect.left) * signaturePad.width / rect.width,
-    y: (event.clientY - rect.top) * signaturePad.height / rect.height,
-  };
-}
-
-signaturePad.addEventListener("pointerdown", event => {
-  if (signingPointer !== null || event.button !== 0) return;
-  event.preventDefault();
-  signingPointer = event.pointerId;
-  signaturePad.setPointerCapture(signingPointer);
-  previousPoint = signaturePoint(event);
-  sigCtx.fillStyle = sigCtx.strokeStyle = "#111827";
-  sigCtx.lineWidth = 2.5;
-  sigCtx.lineCap = sigCtx.lineJoin = "round";
-  sigCtx.beginPath();
-  sigCtx.arc(previousPoint.x, previousPoint.y, 1.25, 0, Math.PI * 2);
-  sigCtx.fill();
-  hasSignature = true;
-  sigUseBtn.disabled = false;
-});
-
-function extendSignature(event) {
-  if (signingPointer !== event.pointerId) return;
-  const samples = event.getCoalescedEvents?.() || [];
-  sigCtx.beginPath();
-  sigCtx.moveTo(previousPoint.x, previousPoint.y);
-  for (const sample of [...samples, event]) {
-    previousPoint = signaturePoint(sample);
-    sigCtx.lineTo(previousPoint.x, previousPoint.y);
+const signing = setupSigning((mark, editingId) => {
+  if (editingId) {
+    const item = state.items.find(it => it.id === editingId);
+    if (!item?.signMark) return;
+    pushHistory();
+    const previous = item.signMark;
+    const widthScale = mark.widthPt && previous.widthPt ? mark.widthPt / previous.widthPt : 1;
+    const heightScale = widthScale * previous.aspect / mark.aspect;
+    const sideways = (item.rotation || 0) % 180 !== 0;
+    const width = item.width * (sideways ? heightScale : widthScale);
+    const height = item.height * (sideways ? widthScale : heightScale);
+    const scale = 1 / Math.max(1, width, height);
+    item.width = width * scale;
+    item.height = height * scale;
+    item.x = Math.min(item.x, 1 - item.width);
+    item.y = Math.min(item.y, 1 - item.height);
+    item.dataUrl = mark.dataUrl;
+    item.signMark = signMarkSettings(mark);
+    delete item._img;
+    redrawAllOverlays();
+    return;
   }
-  sigCtx.stroke();
-}
-signaturePad.addEventListener("pointermove", extendSignature);
-signaturePad.addEventListener("pointerup", extendSignature);
-signaturePad.addEventListener("lostpointercapture", event => {
-  if (event.pointerId === signingPointer) signingPointer = null;
+  state.pendingMark = mark;
+  setActiveTool("signature");
+  showToast(`Tap a page to place the ${mark.name}`);
 });
 
-sigUseBtn.addEventListener("click", () => {
-  state.pendingSignatureDataUrl = signaturePad.toDataURL("image/png");
-  signatureModal.classList.add("hidden");
-  setActiveTool("signature");
-  showToast("Click on a page to place your signature");
+function startSigning() {
+  setActiveTool("select");
+  state.selectedId = null;
+  syncHistoryButtons();
+  redrawAllOverlays();
+  appShell.classList.add("signing");
+  signDock.classList.remove("hidden");
+  signDone.classList.remove("hidden");
+  signDock.querySelector("button").focus();
+}
+
+function endSigning() {
+  state.pendingMark = null;
+  appShell.classList.remove("signing");
+  signDock.classList.add("hidden");
+  signDone.classList.add("hidden");
+  setActiveTool("select");
+}
+
+signDock.addEventListener("click", event => {
+  const button = event.target.closest("[data-sign]");
+  if (button) signing.open(button.dataset.sign);
 });
+signDone.addEventListener("click", endSigning);
 
 // Load PDF
 let openRequest = 0;
@@ -653,6 +682,7 @@ async function loadPdfFile(file, requestId) {
     await doc.destroy();
     return;
   }
+  if (appShell.classList.contains("signing")) endSigning();
   state.pdfDoc = doc;
   state.file = file;
   state.zoom = 1.0;
@@ -1997,6 +2027,9 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   if (frame) {
     frame.hidden = selected?.pageIndex !== pageIdx || state.spacePanning;
     if (!frame.hidden) {
+      const editButton = frame.querySelector('[data-action="edit"]');
+      editButton.title = selected.signMark ? `Edit ${selected.signMark.name}` : { image: "Replace image", shape: "Edit shape" }[selected.kind] || "Edit color";
+      editButton.setAttribute("aria-label", editButton.title);
       const box = getItemBounds(selected);
       // Leave room between handles even on a short line or a tiny shape.
       const padding = 8 + (selected.kind === "draw" ? selected.strokeWidth * state.zoom : 0);
@@ -2176,8 +2209,15 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         img.src = item.dataUrl;
         item._img = img;
       }
-      if (item._img.complete) {
-        ctx.drawImage(item._img, item.x * w, item.y * h, item.width * w, item.height * h);
+      if (item._img.complete && item._img.naturalWidth) {
+        const angle = item.rotation || 0;
+        const sideways = angle % 180 !== 0;
+        const width = sideways ? item.height * h : item.width * w;
+        const height = sideways ? item.width * w : item.height * h;
+        ctx.translate((item.x + item.width / 2) * w, (item.y + item.height / 2) * h);
+        ctx.rotate(angle * Math.PI / 180);
+        ctx.drawImage(item._img, -width / 2, -height / 2, width, height);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
     }
 
@@ -2511,7 +2551,21 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const item = selectedPaintItem();
     if (item?.pageIndex !== pageIdx) return;
     if (action === "delete") deleteSelectedItem();
-    if (action === "edit") openShapeColor(item.kind === "redact" ? "fillColor" : "color");
+    if (action === "edit") {
+      if (item.signMark) {
+        signing.open(item.signMark.name, item);
+      } else if (item.kind === "image") {
+        replacementImage = item;
+        imageUpload.click();
+      } else if (item.kind === "shape") {
+        if (appShell.classList.contains("signing")) endSigning();
+        editingShapeId = item.id;
+        syncShapeOptions();
+        shapePicker.querySelector(":checked").focus();
+      } else {
+        openShapeColor(item.kind === "redact" ? "fillColor" : "color");
+      }
+    }
     if (action === "rotate") {
       pushHistory();
       const rect = canvas.getBoundingClientRect();
@@ -2534,7 +2588,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         item.height = Math.sign(item.height || 1) * height * scale;
         item.x = left - Math.min(0, item.width);
         item.y = top - Math.min(0, item.height);
-        if (item.kind === "shape") item.rotation = ((item.rotation || 0) + 90) % 360;
+        if (item.kind === "shape" || item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
       }
       drawOverlay(canvas, pageIdx);
     }
@@ -2845,25 +2899,26 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     }
 
     if (state.tool === "signature" || state.tool === "image") {
-      const dataUrl =
-        state.tool === "signature" ? state.pendingSignatureDataUrl : state.pendingImageDataUrl;
-      if (!dataUrl) {
-        showToast(state.tool === "signature" ? "Draw a signature first" : "Pick an image first");
-        return;
+      const mark = state.tool === "signature" ? state.pendingMark : null;
+      const dataUrl = mark ? mark.dataUrl : state.pendingImageDataUrl;
+      if (!dataUrl) return;
+      let width = 0.22, height = 0.1;
+      if (mark) {
+        const pageWidth = canvas.clientWidth / (1.35 * state.zoom);
+        width = mark.widthPt ? mark.widthPt / pageWidth : width;
+        height = width * canvas.clientWidth / canvas.clientHeight / mark.aspect;
+        const scale = 1 / Math.max(1, width, height);
+        width *= scale;
+        height *= scale;
+        state.pendingMark = null;
       }
       pushHistory();
       const id = uid();
       const item = {
-        id,
-        kind: "image",
-        pageIndex: pageIdx,
-        x: Math.max(0, nx - 0.1),
-        y: Math.max(0, ny - 0.05),
-        width: 0.22,
-        height: state.tool === "signature"
-          ? 0.22 * canvas.clientWidth / canvas.clientHeight * signaturePad.height / signaturePad.width
-          : 0.1,
-        dataUrl,
+        id, kind: "image", pageIndex: pageIdx, dataUrl, width, height,
+        ...(mark && {signMark: signMarkSettings(mark)}),
+        x: Math.max(0, Math.min(1 - width, nx - width / 2)),
+        y: Math.max(0, Math.min(1 - height, ny - height / 2)),
       };
       state.items.push(item);
       state.selectedId = id;
@@ -3203,7 +3258,7 @@ searchPrevBtn.addEventListener("click", () => {
 
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
-  if (colorDialog.open || coverDialog.open) return;
+  if (document.querySelector("dialog[open]")) return;
   if (sampleCoverId && e.key === "Escape") stopCoverSampling();
   const active = document.activeElement;
   const isTyping =
@@ -3581,6 +3636,7 @@ async function exportPdf(coverIds) {
           width: it.width,
           height: it.height,
           data_url: it.dataUrl,
+          rotation: it.rotation || 0,
         })),
       redactions: state.items
         .filter(it => it.kind === "redact" && coverIds.has(it.id))

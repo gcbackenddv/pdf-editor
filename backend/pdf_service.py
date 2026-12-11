@@ -762,7 +762,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             page = doc[img.page_index]
             rect = _to_pdf_rect(page, img.x, img.y, img.width, img.height)
             img_bytes = decode_data_url(img.data_url)
-            page.insert_image(rect, stream=img_bytes, keep_proportion=False)
+            page.insert_image(rect, stream=img_bytes, keep_proportion=False, rotate=(-img.rotation) % 360)
 
         # 5. Text Annotations
         for t in req.texts:

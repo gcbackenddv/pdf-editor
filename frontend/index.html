@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=36" />
+  <link rel="stylesheet" href="/styles.css?v=37" />
 </head>
 <body>
   <div class="app-shell">
@@ -33,6 +33,8 @@
         <button id="zoom-in-btn" class="icon-btn desktop-only" title="Zoom In">+</button>
         <button id="export-btn" class="save-link" disabled>Save</button>
       </div>
+
+      <button id="sign-done" class="save-link hidden">Done</button>
 
       <!-- Shown when inline text editor is active (matches reference ✓ bar) -->
       <div class="toolbar-right hidden" id="edit-header-actions">
@@ -153,7 +155,7 @@
     <div id="shape-options" class="shape-options hidden">
       <div class="shape-panel">
         <button id="shape-done" title="Done" aria-label="Finish editing">✓</button>
-        <section><strong>Shape Type</strong>
+        <section><strong id="shape-type-label">Shape Type</strong>
           <div id="shape-kind" role="radiogroup" aria-label="Shape">
             <label title="Line">
               <input type="radio" name="shape-kind" value="line" aria-label="Line">
@@ -201,6 +203,11 @@
         </div>
       </div>
     </div>
+    <nav id="sign-dock" class="hidden" aria-label="Signing tools">
+      <button data-sign="sign"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg>Sign</button>
+      <button data-sign="stamp"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14M3 17h18v-3l-6-2c-1-2 1-4 1-6a4 4 0 0 0-8 0c0 2 2 4 1 6l-6 2z"/></svg>Stamp</button>
+      <button data-sign="date"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 10h18m-13 5h2m4 0h2"/></svg>Date</button>
+    </nav>
     <nav class="bottom-dock" id="tools-bar">
       <button class="dock-btn active" data-tool="select" title="Select text or items">
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 10-7 1-3.5 6z"/></svg>
@@ -291,23 +298,42 @@
     <button data-action="copy">Copy</button>
   </div>
 
-  <!-- Signature Pad Modal -->
-  <div id="signature-modal" class="modal hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3>Draw Signature</h3>
-        <button id="sig-close-btn" class="icon-btn">✕</button>
-      </div>
-      <canvas id="signature-pad" width="460" height="180"></canvas>
-      <div class="modal-footer">
-        <button id="sig-clear-btn" class="pill-btn">Clear</button>
-        <button id="sig-use-btn" class="btn-red">Use Signature</button>
-      </div>
+  <dialog id="signature-modal" aria-labelledby="sig-title">
+    <div class="sig-header">
+      <button id="sig-back" aria-label="Back to signing tools">←</button>
+      <h2 id="sig-title">Draw Signature</h2>
+      <button id="sig-clear">Clear</button>
     </div>
-  </div>
+    <div class="sig-body">
+      <div id="sig-tabs" class="sig-segments" role="group" aria-label="Signature method">
+        <button data-mode="draw">Draw</button><button data-mode="type">Type</button><button data-mode="import">Import</button>
+      </div>
+      <section id="sig-drawing">
+        <canvas id="signature-pad" aria-label="Draw your signature"></canvas>
+        <label class="sig-range">Thickness <input id="sig-width" type="range" min="1" max="12" value="3"><output for="sig-width">3</output></label>
+      </section>
+      <section id="sig-typing">
+        <label id="sig-entry-label" for="sig-entry">Enter your name</label>
+        <input id="sig-entry" type="text" maxlength="100" autocomplete="off">
+        <div id="sig-preview-section"><span>Live Preview</span><div id="sig-preview"></div></div>
+        <fieldset id="sig-fonts"><legend>Font style</legend></fieldset>
+        <label class="sig-range">Size <input id="sig-size" type="range" min="8" max="72" value="24"><output for="sig-size">24 pt</output></label>
+        <fieldset id="sig-weights"><legend>Weight</legend><div class="sig-weights"></div></fieldset>
+      </section>
+      <section id="sig-import">
+        <h3 id="sig-import-title">Import image</h3>
+        <label class="sig-source">Gallery <input type="file" accept="image/*" id="sig-gallery"></label>
+        <label class="sig-source">Camera <input type="file" accept="image/*" capture="environment" id="sig-camera"></label>
+        <img id="sig-photo" alt="Selected image preview" hidden>
+        <p id="sig-error" role="status"></p>
+      </section>
+      <fieldset id="sig-colors"><legend>Color</legend><div class="sig-colors"></div></fieldset>
+    </div>
+    <div class="sig-footer"><button id="sig-use-btn">Done</button></div>
+  </dialog>
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=37"></script>
+  <script type="module" src="/app.js?v=42"></script>
 </body>
 </html>

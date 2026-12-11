@@ -1071,3 +1071,65 @@ html, body {
   position: static; align-self: center; transform: none; padding: 5px 0;
 }
 .floating-menu { max-width: calc(100vw - 24px); flex-wrap: wrap; }
+
+.signing #tools-bar, .signing #header-actions, .signing #sidebar-toggle-btn,
+.signing .open-pill, .signing #cover-tools, .signing #shape-options { display: none; }
+#sign-dock {
+  display: flex; flex: none; justify-content: center; background: white;
+  border-top: 1px solid var(--border); padding: 4px 0 max(4px, env(safe-area-inset-bottom));
+}
+#sign-dock button {
+  display: grid; justify-items: center; gap: 3px; width: min(32%, 140px); padding: 7px;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text); background: white; border: 0;
+}
+#sign-dock button:hover, #sign-dock button:focus-visible { color: var(--primary); }
+#sign-dock svg { width: 22px; height: 22px; }
+#signature-modal {
+  width: min(520px, 96vw); max-height: 92dvh; border: 0; border-radius: 18px;
+  padding: 0; color: var(--text); background: white; box-shadow: 0 14px 50px #0003;
+}
+#signature-modal[open] { display: flex; flex-direction: column; }
+#signature-modal [hidden] { display: none; }
+#signature-modal::backdrop { background: rgb(0 0 0 / 45%); }
+.sig-header { flex: none; display: grid; grid-template-columns: 65px 1fr 65px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.sig-header h2 { margin: 0; text-align: center; font-size: 17px; }
+.sig-header button { padding: 8px; border: 0; background: none; font: inherit; cursor: pointer; }
+#sig-back { justify-self: start; font-size: 21px; }
+#sig-clear { color: var(--primary); }
+.sig-body { min-height: 0; overflow: auto; padding: 14px 18px; }
+.sig-segments, .sig-weights { display: flex; gap: 5px; }
+.sig-segments { padding: 4px; margin-bottom: 16px; border-radius: 12px; background: #f1f1f1; }
+.sig-segments button { flex: 1; padding: 11px; font: inherit; font-weight: 600; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
+.sig-segments button[aria-pressed=true], #sig-use-btn { background: #e31319; color: white; }
+#signature-pad { width: 100%; height: min(36dvh, 320px); background: #fff; outline: 1px dashed #ec7777; outline-offset: -1px; }
+.sig-range { display: flex; align-items: center; gap: 10px; margin: 18px 0 10px; font-size: 14px; }
+.sig-range input { min-width: 0; flex: 1; accent-color: #e31319; }
+.sig-range output { min-width: 35px; text-align: right; }
+#signature-modal fieldset { padding: 0; border: 0; margin: 12px 0 0; min-width: 0; }
+#signature-modal legend, #sig-entry-label, #sig-preview-section > span { font-size: 13px; color: #595959; }
+#sig-entry, #sig-preview { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin: 7px 0 12px; font: inherit; }
+#sig-preview { min-height: 54px; overflow-wrap: anywhere; box-shadow: 0 2px 10px #0001; }
+#signature-modal fieldset label { position: relative; display: block; cursor: pointer; }
+#signature-modal fieldset input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+#signature-modal fieldset label span { display: block; border: 1px solid #ddd; border-radius: 9px; padding: 8px 12px; margin-top: 5px; }
+#signature-modal fieldset input:checked + span { border-color: #ed1218; box-shadow: inset 0 0 0 1px #ed1218; }
+#signature-modal fieldset input:focus-visible + span { outline: 2px solid #222; }
+#sig-fonts span { font-size: 23px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sig-weights label { flex: 1; text-align: center; }
+.sig-colors { display: flex; gap: 8px; flex-wrap: wrap; }
+#signature-modal .sig-colors span { border-radius: 50%; width: 30px; height: 30px; padding: 0; }
+.sig-source { display: block; position: relative; margin: 10px 0; border-radius: 12px; background: #fff1f1; padding: 18px; font-weight: 600; }
+.sig-source:nth-of-type(2) { background: #ecf8ef; }
+.sig-source::after { content: "›"; float: right; }
+.sig-source input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.sig-source:focus-within { outline: 2px solid var(--primary); }
+#sig-photo { max-width: 100%; max-height: 30dvh; display: block; margin: auto; }
+.sig-footer { flex: none; padding: 12px 18px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
+#sig-use-btn { width: 100%; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; cursor: pointer; }
+#sig-use-btn:disabled { opacity: .45; }
+@media (max-width: 600px) {
+  #signature-modal { width: 100%; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
+  #signature-modal .sig-body { flex: 1; }
+  #signature-pad { height: 48dvh; }
+  #signature-modal:is([data-mode=date],[data-mode=stamp]) { height: auto; max-height: 90dvh; margin: auto 0 0; border-radius: 18px 18px 0 0; }
+}

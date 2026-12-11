@@ -81,6 +81,7 @@ class ShapeOp(BaseModel):
 
 
 class ImageOp(BaseModel):
+    rotation: Literal[0, 90, 180, 270] = 0
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
