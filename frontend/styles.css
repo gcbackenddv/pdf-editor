@@ -1,3 +1,39 @@
+@font-face {
+  font-family: "Allura";
+  src: url("/fonts/signatures/allura.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Alex Brush";
+  src: url("/fonts/signatures/alex-brush.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Great Vibes";
+  src: url("/fonts/signatures/great-vibes.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Sacramento";
+  src: url("/fonts/signatures/sacramento.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Dancing Script";
+  src: url("/fonts/signatures/dancing-script.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Caveat";
+  src: url("/fonts/signatures/caveat.woff2") format("woff2");
+  font-display: swap;
+}
+
 :root {
   --bg: #f3f4f6;
   --surface: #ffffff;
@@ -420,6 +456,9 @@ html, body {
   cursor: text;
   line-height: 1;
 }
+
+.text-layer.highlighting { touch-action: none; cursor: text; }
+.text-layer.highlighting span { touch-action: none; }
 
 .text-layer span::selection {
   background: rgba(229, 50, 45, 0.28);
@@ -1114,7 +1153,7 @@ html, body {
 #signature-modal fieldset label span { display: block; border: 1px solid #ddd; border-radius: 9px; padding: 8px 12px; margin-top: 5px; }
 #signature-modal fieldset input:checked + span { border-color: #ed1218; box-shadow: inset 0 0 0 1px #ed1218; }
 #signature-modal fieldset input:focus-visible + span { outline: 2px solid #222; }
-#sig-fonts span { font-size: 23px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#sig-fonts span { font-size: 29px; line-height: 1.5; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sig-weights label { flex: 1; text-align: center; }
 .sig-colors { display: flex; gap: 8px; flex-wrap: wrap; }
 #signature-modal .sig-colors span { border-radius: 50%; width: 30px; height: 30px; padding: 0; }
@@ -1132,4 +1171,12 @@ html, body {
   #signature-modal .sig-body { flex: 1; }
   #signature-pad { height: 48dvh; }
   #signature-modal:is([data-mode=date],[data-mode=stamp]) { height: auto; max-height: 90dvh; margin: auto 0 0; border-radius: 18px 18px 0 0; }
+}
+
+@media (min-width: 801px) {
+  .highlight-options .shape-panel { grid-template-columns: 1fr 1fr; align-items: center; }
+  .highlight-options .shape-sliders { grid-column: auto; }
+}
+@media (max-width: 800px) {
+  .highlight-options #shape-done { top: 0; height: 30px; }
 }

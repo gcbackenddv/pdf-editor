@@ -656,15 +656,22 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 continue
             page = doc[m.page_index]
             pdf_rects = [_to_pdf_rect(page, r.x, r.y, r.width, r.height) for r in m.rects]
+            bounds = fitz.Rect(pdf_rects[0])
+            for rect in pdf_rects[1:]:
+                bounds |= rect
+            center = (bounds.tl + bounds.br) / 2
+            transform = fitz.Matrix(1, 0, 0, 1, -center.x, -center.y) * fitz.Matrix(m.angle)
+            transform *= fitz.Matrix(1, 0, 0, 1, center.x, center.y) * page.derotation_matrix
+            quads = [rect.quad * transform for rect in pdf_rects]
             rgb = hex_to_rgb(m.color)
             if m.kind == "highlight":
-                annot = page.add_highlight_annot(pdf_rects)
+                annot = page.add_highlight_annot(quads)
             elif m.kind == "underline":
-                annot = page.add_underline_annot(pdf_rects)
+                annot = page.add_underline_annot(quads)
             elif m.kind == "strikeout":
-                annot = page.add_strikeout_annot(pdf_rects)
+                annot = page.add_strikeout_annot(quads)
             else:
-                annot = page.add_squiggly_annot(pdf_rects)
+                annot = page.add_squiggly_annot(quads)
             annot.set_colors(stroke=rgb)
             annot.set_opacity(m.opacity)
             annot.update()
@@ -680,7 +687,13 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             opacity = 0.35 if d.is_highlight else d.opacity
             shape = page.new_shape()
             shape.draw_polyline(pts)
+            morph = None
+            if d.angle:
+                xs, ys = zip(*pts)
+                center = fitz.Point((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+                morph = (center, fitz.Matrix(-d.angle))
             shape.finish(
+                morph=morph,
                 color=color,
                 fill=hex_to_rgb(d.fill_color) if d.fill_color and not d.is_highlight else None,
                 fill_opacity=opacity,
@@ -746,7 +759,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 color=stroke,
                 fill=fill if s.shape in ("rect", "rounded_rect", "circle", "triangle", "hexagon") else None,
                 closePath=s.shape in ("rect", "rounded_rect", "circle", "triangle", "hexagon"),
-                morph=(center, fitz.Matrix(-s.rotation)) if s.rotation else None,
+                morph=(center, fitz.Matrix(-s.rotation - s.angle)) if s.rotation or s.angle else None,
                 width=s.stroke_width,
                 stroke_opacity=s.opacity,
                 fill_opacity=s.opacity if fill else 1.0,
@@ -762,7 +775,21 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             page = doc[img.page_index]
             rect = _to_pdf_rect(page, img.x, img.y, img.width, img.height)
             img_bytes = decode_data_url(img.data_url)
-            page.insert_image(rect, stream=img_bytes, keep_proportion=False, rotate=(-img.rotation) % 360)
+            if img.angle % 180 == 0:
+                quarter_turn = int(-img.rotation - img.angle) % 360
+                page.insert_image(rect, stream=img_bytes, keep_proportion=False, rotate=quarter_turn)
+            else:
+                # Form XObjects support arbitrary image angles without rasterizing again.
+                with fitz.open() as source:
+                    plane = source.new_page(width=rect.width, height=rect.height)
+                    plane.insert_image(plane.rect, stream=img_bytes, keep_proportion=False,
+                                       rotate=(-img.rotation) % 360)
+                    envelope = plane.rect * fitz.Matrix(img.angle)
+                    cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
+                    target = fitz.Rect(cx - envelope.width / 2, cy - envelope.height / 2,
+                                       cx + envelope.width / 2, cy + envelope.height / 2)
+                    page.show_pdf_page(target, source, rotate=-img.angle)
+
 
         # 5. Text Annotations
         for t in req.texts:

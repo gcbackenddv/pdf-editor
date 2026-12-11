@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=37" />
+  <link rel="stylesheet" href="/styles.css?v=41" />
 </head>
 <body>
   <div class="app-shell">
@@ -125,7 +125,7 @@
         <button type="button" data-action="edit" aria-label="Edit color" title="Edit color">
           <svg viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L20 8l-4-4Z M14 6l4 4"/></svg>
         </button>
-        <button type="button" data-action="rotate" aria-label="Rotate selection clockwise" title="Rotate 90° clockwise">
+        <button type="button" data-action="rotate" aria-label="Rotate selection" title="Drag to rotate · click for 90°">
           <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
         </button>
         <button type="button" data-action="resize" aria-label="Resize selection" title="Drag to resize">
@@ -329,11 +329,11 @@
       </section>
       <fieldset id="sig-colors"><legend>Color</legend><div class="sig-colors"></div></fieldset>
     </div>
-    <div class="sig-footer"><button id="sig-use-btn">Done</button></div>
+    <div class="sig-footer"><p id="sig-font-error" role="alert" hidden>Could not load this font. Try again or choose another style.</p><button id="sig-use-btn">Done</button></div>
   </dialog>
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=42"></script>
+  <script type="module" src="/app.js?v=51"></script>
 </body>
 </html>

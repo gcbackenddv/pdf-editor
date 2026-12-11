@@ -1,4 +1,4 @@
-import { setupSigning } from "/signing.js?v=3";
+import { setupSigning } from "/signing.js?v=4";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -12,8 +12,6 @@ const state = {
   spacePanning: false,
   color: "#2563eb",
   size: 16,
-  pendingImageDataUrl: null,
-  pendingMark: null,
   pageOrder: [],
   rotations: {},
   deleted: new Set(),
@@ -127,6 +125,7 @@ const shapeOptions = document.querySelector("#shape-options");
 const shapePicker = document.querySelector("#shape-kind");
 const shapeTypes = new Set(Array.from(shapePicker.querySelectorAll("input"), input => input.value));
 const shapeDefaults = { color: "#000000", fillColor: null, strokeWidth: 3, opacity: 0.8 };
+const highlightDefaults = { color: "#ffeb36", opacity: 0.45 };
 const drawDefaults = { color: "#000000", fillColor: null, strokeWidth: 4, opacity: 1 };
 const shapeWidth = document.querySelector("#shape-width");
 const shapeOpacity = document.querySelector("#shape-opacity");
@@ -152,7 +151,8 @@ for (const palette of palettes) {
 }
 
 function hasCornerControls(item) {
-  return item?.kind === "image" || item?.kind === "shape" || item?.kind === "redact" || (item?.kind === "draw" && !item.isHighlight);
+  return ["image", "shape", "redact", "draw"].includes(item?.kind)
+    || (item?.kind === "markup" && ["highlight", "underline"].includes(item.markupKind));
 }
 
 function selectedPaintItem() {
@@ -161,6 +161,7 @@ function selectedPaintItem() {
 }
 
 function activePaintStyle() {
+  if (state.tool === "highlight") return highlightDefaults;
   return selectedPaintItem() || (state.tool === "draw" ? drawDefaults : shapeDefaults);
 }
 
@@ -171,14 +172,17 @@ function syncShapeOptions() {
   const editing = editingShapeId !== null;
   document.querySelector("#shape-type-label").textContent = editing ? "Edit shape" : "Shape Type";
   const shape = style.shape || state.tool;
-  const drawing = state.tool === "draw" || style.kind === "draw";
-  const visible = state.pdfDoc && (drawing || shapeTypes.has(shape));
+  const drawing = state.tool === "draw" || (style.kind === "draw" && !style.isHighlight);
+  const highlighting = state.tool === "highlight" || style.markupKind === "highlight";
+  const visible = state.pdfDoc && (highlighting || drawing || shapeTypes.has(shape));
   shapeOptions.classList.toggle("hidden", !visible);
   if (!visible) return;
   shapeOptions.classList.toggle("draw-options", drawing);
-  shapePicker.parentElement.classList.toggle("hidden", drawing);
-  document.querySelector("#stroke-color-label").textContent = drawing ? "Color" : "Stroke Color";
-  if (!drawing) shapePicker.querySelector(`input[value="${shape}"]`).checked = true;
+  shapeOptions.classList.toggle("highlight-options", highlighting);
+  shapeWidth.parentElement.classList.toggle("hidden", highlighting);
+  shapePicker.parentElement.classList.toggle("hidden", drawing || highlighting);
+  document.querySelector("#stroke-color-label").textContent = drawing || highlighting ? "Color" : "Stroke Color";
+  if (!drawing && !highlighting) shapePicker.querySelector(`input[value="${shape}"]`).checked = true;
   for (const palette of palettes) {
     const property = palette.dataset.property;
     const color = style[property] || "";
@@ -187,14 +191,14 @@ function syncShapeOptions() {
     }
     const none = palette.querySelector('[data-color=""]');
     const strokePalette = property === "color";
-    none.classList.toggle("hidden", strokePalette && (drawing || ["line", "arrow"].includes(shape)));
+    none.classList.toggle("hidden", strokePalette && (highlighting || drawing || ["line", "arrow"].includes(shape)));
     none.disabled = strokePalette ? !style.fillColor : !style.color;
     const custom = palette.querySelector(".custom-color");
     custom.setAttribute("aria-pressed", String(!!color && !swatches.some(([, value]) => value === color)));
-    palette.parentElement.classList.toggle("hidden", property === "fillColor" && ["arrow", "line"].includes(shape));
+    palette.parentElement.classList.toggle("hidden", property === "fillColor" && (highlighting || ["arrow", "line"].includes(shape)));
   }
   shapeWidth.disabled = !style.color;
-  shapeWidth.value = style.strokeWidth;
+  if (!highlighting) shapeWidth.value = style.strokeWidth;
   shapeOpacity.value = Math.round((style.opacity ?? 1) * 100);
   for (const slider of [shapeWidth, shapeOpacity]) slider.nextElementSibling.value = slider.value;
 }
@@ -347,7 +351,8 @@ shapeOptions.addEventListener("change", ({ target }) => {
   else if (target === shapeOpacity) changePaint("opacity", Number(target.value) / 100);
 });
 document.querySelector("#shape-done").addEventListener("click", () => {
-  const tool = shapeOptions.classList.contains("draw-options") ? "draw" : "shapes";
+  const tool = shapeOptions.classList.contains("highlight-options") ? "highlight"
+    : shapeOptions.classList.contains("draw-options") ? "draw" : "shapes";
   state.selectedId = null;
   setActiveTool("select");
   syncHistoryButtons();
@@ -406,6 +411,7 @@ toolsBar.addEventListener("click", (e) => {
     return;
   }
   if (tool === "image") {
+    if (!state.pdfDoc) { showToast("Open a PDF first"); return; }
     replacementImage = null;
     imageUpload.click();
     return;
@@ -437,7 +443,8 @@ function updateLayerInteractivity() {
   const isPan = state.tool === "pan" || state.spacePanning;
   viewportEl.classList.toggle("panning", isPan);
   document.querySelectorAll(".text-layer").forEach((tl) => {
-    tl.classList.toggle("interactive", state.tool === "select" && !isPan);
+    tl.classList.toggle("interactive", ["select", "highlight"].includes(state.tool) && !isPan);
+    tl.classList.toggle("highlighting", state.tool === "highlight" && !isPan);
   });
   document.querySelectorAll(".overlay-canvas").forEach((oc) => {
     // Lock touch-action in editText/drawing modes so finger drag moves text instead of scrolling
@@ -539,30 +546,30 @@ imageUpload.addEventListener("cancel", () => { replacementImage = null; });
 imageUpload.addEventListener("change", (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
+  const documentAtUpload = state.pdfDoc;
   const target = replacementImage;
   replacementImage = null;
   const reader = new FileReader();
   reader.onerror = () => showToast("Could not read the image");
   reader.onload = async () => {
+    const img = new Image();
+    img.src = reader.result;
+    try {
+      await img.decode();
+    } catch {
+      showToast("Could not open this image");
+      return;
+    }
+    if (state.pdfDoc !== documentAtUpload) return;
     if (target) {
-      const img = new Image();
-      img.src = reader.result;
-      try {
-        await img.decode();
-      } catch {
-        showToast("Could not open this image");
-        return;
-      }
       if (!state.items.includes(target)) return;
       pushHistory();
       target.dataUrl = reader.result;
       target._img = img;
       redrawAllOverlays();
-      return;
+    } else {
+      placeCenteredImage({dataUrl: reader.result, aspect: img.naturalWidth / img.naturalHeight});
     }
-    state.pendingImageDataUrl = reader.result;
-    setActiveTool("image");
-    showToast("Click on a page to place the image");
   };
   reader.readAsDataURL(file);
   imageUpload.value = "";
@@ -572,6 +579,44 @@ const signDock = document.querySelector("#sign-dock");
 const signDone = document.querySelector("#sign-done");
 function signMarkSettings(mark) {
   return {...mark.settings, name: mark.name, aspect: mark.aspect, widthPt: mark.widthPt};
+}
+
+function placeCenteredImage(image) {
+  state.selectedId = null;
+  setActiveTool("select");
+  const viewport = viewportEl.getBoundingClientRect();
+  const centerX = viewport.left + viewportEl.clientWidth / 2;
+  const centerY = viewport.top + viewportEl.clientHeight / 2;
+  let best = null;
+  for (const page of pagesContainer.querySelectorAll(".page-wrapper")) {
+    const rect = page.getBoundingClientRect();
+    const left = Math.max(rect.left, viewport.left), right = Math.min(rect.right, viewport.right);
+    const top = Math.max(rect.top, viewport.top), bottom = Math.min(rect.bottom, viewport.bottom);
+    if (right <= left || bottom <= top) continue;
+    const area = (right - left) * (bottom - top);
+    if (!best || area > best.area) best = {page, rect, left, right, top, bottom, area};
+  }
+  if (!best) {
+    showToast("Scroll to a PDF page and try again");
+    return;
+  }
+  const { page, rect, left, right, top, bottom } = best;
+  const widthPx = image.widthPt ? image.widthPt * 1.35 * state.zoom : rect.width * 0.22;
+  const width = Math.min(widthPx, right - left, (bottom - top) * image.aspect);
+  const height = width / image.aspect;
+  const x = Math.max(left, Math.min(right - width, centerX - width / 2));
+  const y = Math.max(top, Math.min(bottom - height, centerY - height / 2));
+  const item = {
+    id: uid(), kind: "image", pageIndex: Number(page.dataset.page), dataUrl: image.dataUrl,
+    width: width / rect.width, height: height / rect.height,
+    x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
+  };
+  if (image.settings) item.signMark = signMarkSettings(image);
+  pushHistory();
+  state.items.push(item);
+  state.selectedId = item.id;
+  syncHistoryButtons();
+  redrawAllOverlays();
 }
 
 const signing = setupSigning((mark, editingId) => {
@@ -596,9 +641,7 @@ const signing = setupSigning((mark, editingId) => {
     redrawAllOverlays();
     return;
   }
-  state.pendingMark = mark;
-  setActiveTool("signature");
-  showToast(`Tap a page to place the ${mark.name}`);
+  placeCenteredImage(mark);
 });
 
 function startSigning() {
@@ -613,7 +656,6 @@ function startSigning() {
 }
 
 function endSigning() {
-  state.pendingMark = null;
   appShell.classList.remove("signing");
   signDock.classList.add("hidden");
   signDone.classList.add("hidden");
@@ -1030,7 +1072,7 @@ textSelectionMenu.addEventListener("click", (e) => {
     syncHistoryButtons();
   } else {
     const defaultColors = {
-      highlight: "#ffd54f",
+      highlight: highlightDefaults.color,
       underline: "#2563eb",
       strikeout: "#ef4444",
     };
@@ -1041,8 +1083,13 @@ textSelectionMenu.addEventListener("click", (e) => {
       pageIndex: pendingSelectionData.pageIndex,
       rects: pendingSelectionData.rects,
       color: defaultColors[action] || state.color,
-      opacity: action === "highlight" ? 0.45 : 1.0,
+      opacity: action === "highlight" ? highlightDefaults.opacity : 1.0,
     });
+    const markup = state.items.at(-1);
+    if (hasCornerControls(markup)) {
+      state.selectedId = markup.id;
+      syncHistoryButtons();
+    }
   }
 
   window.getSelection()?.removeAllRanges();
@@ -1307,7 +1354,7 @@ let activeEditorSession = null;
 
 // Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
 function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color, onCommit, onDelete = null) {
-  if (activeEditorSession) activeEditorSession.cancel();
+  if (activeEditorSession) activeEditorSession.commit();
   document.querySelectorAll(".inline-editor-wrap").forEach((el) => el.remove());
 
   const styleOpts = typeof color === "object" ? { ...color } : { color };
@@ -1337,8 +1384,9 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   wrap.style.left = normX * 100 + "%";
   wrap.style.top = normY * 100 + "%";
   wrap.style.maxWidth = Math.max(0, 1 - normX) * 100 + "%";
-  const fixedWidth = styleOpts.width && (styleOpts.widthLocked || initialText.includes("\n") || fmt.alignment !== "left");
-  wrap.style.width = fixedWidth ? styleOpts.width * 100 + "%" : "max-content";
+  const keepMinWidth = styleOpts.width && (styleOpts.widthLocked || fmt.alignment !== "left");
+  wrap.style.width = "fit-content";
+  if (keepMinWidth) wrap.style.minWidth = styleOpts.width * 100 + "%";
 
   const editor = document.createElement("div");
   editor.className = "inline-page-textarea";
@@ -1742,7 +1790,22 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   wrap.addEventListener("click", (e) => e.stopPropagation());
 
   let done = false;
+  const onOutsidePointerDown = (e) => {
+    if (done) return;
+    const target = e.target;
+    if (
+      wrap.contains(target) ||
+      textFormatDock.contains(target) ||
+      editHeaderActions.contains(target)
+    ) {
+      return;
+    }
+    finish(true);
+  };
+  document.addEventListener("pointerdown", onOutsidePointerDown, true);
+
   const cleanup = () => {
+    document.removeEventListener("pointerdown", onOutsidePointerDown, true);
     document.removeEventListener("selectionchange", saveSelection);
     textFormatDock.removeEventListener("pointerdown", keepEditorSelection);
     textFormatDock.removeEventListener("click", onTabClick);
@@ -2027,6 +2090,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   if (frame) {
     frame.hidden = selected?.pageIndex !== pageIdx || state.spacePanning;
     if (!frame.hidden) {
+      frame.querySelector('[data-action="resize"]').classList.toggle("hidden", selected.kind === "markup");
       const editButton = frame.querySelector('[data-action="edit"]');
       editButton.title = selected.signMark ? `Edit ${selected.signMark.name}` : { image: "Replace image", shape: "Edit shape" }[selected.kind] || "Edit color";
       editButton.setAttribute("aria-label", editButton.title);
@@ -2039,6 +2103,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         left: Math.max(0, Math.min(w - width, (box.x + box.w / 2) * w - width / 2)) + "px",
         top: Math.max(0, Math.min(h - height, (box.y + box.h / 2) * h - height / 2)) + "px",
         width: width + "px", height: height + "px",
+        transform: `rotate(${selected.angle || 0}deg)`,
       });
     }
   }
@@ -2060,6 +2125,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       Object.assign(target.style, {
         left: (box.x * w - 4) + "px", top: (box.y * h - 4) + "px",
         width: (box.w * w + 8) + "px", height: (box.h * h + 8) + "px",
+        transform: `rotate(${item.angle || 0}deg)`,
       });
     }
     for (const target of targets.values()) target.remove();
@@ -2069,26 +2135,50 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   for (const item of pageItems) {
     ctx.save();
     ctx.globalAlpha = item.opacity ?? 1.0;
+    if (item.angle) {
+      const bounds = getItemBounds(item);
+      const cx = (bounds.x + bounds.w / 2) * w;
+      const cy = (bounds.y + bounds.h / 2) * h;
+      ctx.translate(cx, cy);
+      ctx.rotate(item.angle * Math.PI / 180);
+      ctx.translate(-cx, -cy);
+    }
 
     if (item.kind === "markup") {
-      for (const r of item.rects) {
-        if (item.markupKind === "highlight") {
-          ctx.fillStyle = item.color;
-          ctx.fillRect(r.x * w, r.y * h, r.width * w, r.height * h);
-        } else if (item.markupKind === "underline") {
-          ctx.strokeStyle = item.color;
-          ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
-          ctx.beginPath();
-          ctx.moveTo(r.x * w, (r.y + r.height) * h);
-          ctx.lineTo((r.x + r.width) * w, (r.y + r.height) * h);
-          ctx.stroke();
-        } else if (item.markupKind === "strikeout") {
-          ctx.strokeStyle = item.color;
-          ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
-          ctx.beginPath();
-          ctx.moveTo(r.x * w, (r.y + r.height / 2) * h);
-          ctx.lineTo((r.x + r.width) * w, (r.y + r.height / 2) * h);
-          ctx.stroke();
+      if (item.markupKind === "highlight") {
+        ctx.fillStyle = item.color;
+        ctx.globalCompositeOperation = "multiply";
+        ctx.beginPath();
+        for (const r of item.rects) {
+          const rx = r.x * w;
+          const ry = r.y * h;
+          const rw = r.width * w;
+          const rh = r.height * h;
+          const radius = Math.min(3 * state.zoom, rh * 0.25, rw * 0.25);
+          if (typeof ctx.roundRect === "function") {
+            ctx.roundRect(rx, ry, rw, rh, radius);
+          } else {
+            ctx.rect(rx, ry, rw, rh);
+          }
+        }
+        ctx.fill();
+      } else {
+        for (const r of item.rects) {
+          if (item.markupKind === "underline") {
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
+            ctx.beginPath();
+            ctx.moveTo(r.x * w, (r.y + r.height) * h);
+            ctx.lineTo((r.x + r.width) * w, (r.y + r.height) * h);
+            ctx.stroke();
+          } else if (item.markupKind === "strikeout") {
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = Math.max(1.5, 2 * state.zoom);
+            ctx.beginPath();
+            ctx.moveTo(r.x * w, (r.y + r.height / 2) * h);
+            ctx.lineTo((r.x + r.width) * w, (r.y + r.height / 2) * h);
+            ctx.stroke();
+          }
         }
       }
     } else if (item.kind === "textReplace") {
@@ -2327,13 +2417,21 @@ function getItemBounds(item) {
   };
 }
 
-function hitTest(pageIdx, nx, ny) {
+function hitTest(pageIdx, nx, ny, canvas) {
   const candidates = state.items.filter((it) => it.pageIndex === pageIdx).reverse();
   for (const item of candidates) {
     const b = getItemBounds(item);
     if (!b) continue;
     const pad = item.kind === "text" || item.kind === "textReplace" ? 0.002 : 0.008;
-    if (nx >= b.x - pad && nx <= b.x + b.w + pad && ny >= b.y - pad && ny <= b.y + b.h + pad) {
+    let x = nx, y = ny;
+    if (item.angle) {
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      const aspect = canvas.clientWidth / canvas.clientHeight;
+      const rad = -item.angle * Math.PI / 180;
+      x = cx + (nx - cx) * Math.cos(rad) - (ny - cy) * Math.sin(rad) / aspect;
+      y = cy + (nx - cx) * Math.sin(rad) * aspect + (ny - cy) * Math.cos(rad);
+    }
+    if (x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad) {
       return item;
     }
   }
@@ -2341,7 +2439,7 @@ function hitTest(pageIdx, nx, ny) {
 }
 
 function hitResizeHandle(item, nx, ny) {
-  if (!item || item.kind === "draw" || item.kind === "markup") return false;
+  if (!item || item.angle || item.kind === "draw" || item.kind === "markup") return false;
   const b = getItemBounds(item);
   return Math.abs(nx - (b.x + b.w)) < 0.025 && Math.abs(ny - (b.y + b.h)) < 0.025;
 }
@@ -2422,7 +2520,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
   wrapper.addEventListener("dblclick", (e) => {
     if (state.tool !== "select") return;
     const { nx, ny } = normCoords(e);
-    const hit = hitTest(pageIdx, nx, ny);
+    const hit = hitTest(pageIdx, nx, ny, canvas);
     if (hit && hit.kind === "text") {
       const styleObj = {
         alignment: hit.alignment,
@@ -2566,32 +2664,73 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         openShapeColor(item.kind === "redact" ? "fillColor" : "color");
       }
     }
-    if (action === "rotate") {
-      pushHistory();
-      const rect = canvas.getBoundingClientRect();
-      const box = getItemBounds(item);
-      const cx = box.x + box.w / 2;
-      const cy = box.y + box.h / 2;
-      const aspect = rect.width / rect.height;
-      const width = box.h / aspect;
-      const height = box.w * aspect;
+  });
+
+  const rotateHandle = frame.querySelector('[data-action="rotate"]');
+  let rotationDrag = null;
+  let suppressRotateClick = false;
+
+  function rotationOrigin(item, rect) {
+    const bounds = getItemBounds(item);
+    return {
+      item, bounds, rect,
+      cx: rect.left + (bounds.x + bounds.w / 2) * rect.width,
+      cy: rect.top + (bounds.y + bounds.h / 2) * rect.height,
+      startAngle: item.angle || 0,
+    };
+  }
+
+  function rotateBy(origin, degrees) {
+    const { item, bounds, rect } = origin;
+    if (item.kind === "redact") {
+      // PDF redaction regions are axis-aligned. Snap their geometry as the handle moves.
+      const sideways = Math.abs(Math.round(degrees / 90)) % 2 === 1;
+      const width = sideways ? bounds.h * rect.height / rect.width : bounds.w;
+      const height = sideways ? bounds.w * rect.width / rect.height : bounds.h;
       const scale = 1 / Math.max(1, width, height);
-      const left = Math.max(0, Math.min(1 - width * scale, cx - width * scale / 2));
-      const top = Math.max(0, Math.min(1 - height * scale, cy - height * scale / 2));
-      if (item.kind === "draw") {
-        item.points = item.points.map(([x, y]) => [
-          left + (box.y + box.h - y) * scale / aspect,
-          top + (x - box.x) * scale * aspect,
-        ]);
-      } else {
-        item.width = Math.sign(item.width || 1) * width * scale;
-        item.height = Math.sign(item.height || 1) * height * scale;
-        item.x = left - Math.min(0, item.width);
-        item.y = top - Math.min(0, item.height);
-        if (item.kind === "shape" || item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
-      }
-      drawOverlay(canvas, pageIdx);
+      item.width = width * scale;
+      item.height = height * scale;
+      item.x = Math.max(0, Math.min(1 - item.width, bounds.x + (bounds.w - item.width) / 2));
+      item.y = Math.max(0, Math.min(1 - item.height, bounds.y + (bounds.h - item.height) / 2));
+    } else {
+      item.angle = (origin.startAngle + degrees + 720) % 360;
     }
+    drawOverlay(canvas, pageIdx);
+  }
+
+  rotateHandle.addEventListener("pointerdown", event => {
+    const item = selectedPaintItem();
+    if (event.button !== 0 || !item || rotationDrag) return;
+    const origin = rotationOrigin(item, canvas.getBoundingClientRect());
+    rotationDrag = { ...origin, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      bearing: Math.atan2(event.clientY - origin.cy, event.clientX - origin.cx), moved: false };
+    suppressRotateClick = false;
+    rotateHandle.setPointerCapture(event.pointerId);
+    event.stopPropagation();
+  });
+  function updateRotation(event) {
+    const drag = rotationDrag;
+    if (!drag || event.pointerId !== drag.pointer || selectedPaintItem() !== drag.item) return;
+    if (!drag.moved) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
+      pushHistory();
+      drag.moved = true;
+    }
+    const bearing = Math.atan2(event.clientY - drag.cy, event.clientX - drag.cx);
+    rotateBy(drag, (bearing - drag.bearing) * 180 / Math.PI);
+  }
+  rotateHandle.addEventListener("pointermove", updateRotation);
+  rotateHandle.addEventListener("pointerup", updateRotation);
+  rotateHandle.addEventListener("lostpointercapture", () => {
+    suppressRotateClick = !!rotationDrag?.moved;
+    rotationDrag = null;
+  });
+  rotateHandle.addEventListener("click", event => {
+    if (event.detail && (suppressRotateClick || rotationDrag?.moved)) return;
+    const item = selectedPaintItem();
+    if (!item) return;
+    pushHistory();
+    rotateBy(rotationOrigin(item, canvas.getBoundingClientRect()), 90);
   });
 
   let resize = null;
@@ -2614,8 +2753,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
   const moveResize = (event) => {
     if (resize?.pointer !== event.pointerId) return;
     const { item, width, height, pageWidth, pageHeight } = resize;
-    const dx = (event.clientX - resize.x) / pageWidth;
-    const dy = (event.clientY - resize.y) / pageHeight;
+    const rad = -(item.angle || 0) * Math.PI / 180;
+    const px = event.clientX - resize.x, py = event.clientY - resize.y;
+    const dx = (px * Math.cos(rad) - py * Math.sin(rad)) / pageWidth;
+    const dy = (px * Math.sin(rad) + py * Math.cos(rad)) / pageHeight;
     if (!resize.changed) {
       if (!dx && !dy) return;
       pushHistory();
@@ -2651,6 +2792,180 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     });
   }
 
+  let textHighlight = null;
+
+  function mergeHighlightRects(rects) {
+    if (rects.length <= 1) return rects;
+    const sorted = [...rects].sort((a, b) => {
+      const sameLine = Math.abs((a.y + a.height / 2) - (b.y + b.height / 2)) <= Math.min(a.height, b.height) * 0.5;
+      return sameLine ? a.x - b.x : a.y - b.y;
+    });
+    const merged = [];
+    for (const r of sorted) {
+      const prev = merged[merged.length - 1];
+      if (prev) {
+        const minH = Math.min(prev.height, r.height);
+        const vOverlap = Math.min(prev.y + prev.height, r.y + r.height) - Math.max(prev.y, r.y);
+        const sameLine = vOverlap >= minH * 0.45 || Math.abs((prev.y + prev.height / 2) - (r.y + r.height / 2)) <= minH * 0.45;
+        const gap = r.x - (prev.x + prev.width);
+        if (sameLine && gap <= Math.max(minH * 0.65, 0.008)) {
+          const x0 = Math.min(prev.x, r.x);
+          const y0 = Math.min(prev.y, r.y);
+          const x1 = Math.max(prev.x + prev.width, r.x + r.width);
+          const y1 = Math.max(prev.y + prev.height, r.y + r.height);
+          prev.x = x0;
+          prev.y = y0;
+          prev.width = x1 - x0;
+          prev.height = y1 - y0;
+          continue;
+        }
+      }
+      merged.push({ ...r });
+    }
+    return merged;
+  }
+
+  function caretInSpan(span, x, y) {
+    const node = span?.firstChild;
+    if (node?.nodeType !== Node.TEXT_NODE) return null;
+    const caret = document.createRange();
+    const position = document.caretPositionFromPoint?.(x, y);
+    if (position?.offsetNode === node) {
+      caret.setStart(node, position.offset);
+      caret.collapse(true);
+      return caret;
+    }
+    const fallback = document.caretRangeFromPoint?.(x, y);
+    if (fallback?.startContainer === node) {
+      caret.setStart(node, fallback.startOffset);
+      caret.collapse(true);
+      return caret;
+    }
+    const rect = span.getBoundingClientRect();
+    const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (x - rect.left) / rect.width)) : 0;
+    caret.setStart(node, Math.round(ratio * node.length));
+    caret.collapse(true);
+    return caret;
+  }
+
+  function textCaret(point, allowNearest = false) {
+    const { clientX: x, clientY: y } = point;
+    const hitSpan = document.elementFromPoint(x, y)?.closest(".text-layer span");
+    if (hitSpan?.parentElement === textLayerDiv) {
+      return caretInSpan(hitSpan, x, y);
+    }
+    if (!allowNearest) return null;
+    let bestSpan = null;
+    let bestScore = Infinity;
+    for (const span of textLayerDiv.children) {
+      if (span.tagName !== "SPAN" || span.firstChild?.nodeType !== Node.TEXT_NODE) continue;
+      const r = span.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      const score = dy * 8 + dx;
+      if (score < bestScore) {
+        bestScore = score;
+        bestSpan = span;
+      }
+    }
+    if (!bestSpan) return null;
+    const r = bestSpan.getBoundingClientRect();
+    const node = bestSpan.firstChild;
+    if (x <= r.left) {
+      const caret = document.createRange();
+      caret.setStart(node, 0);
+      caret.collapse(true);
+      return caret;
+    }
+    if (x >= r.right) {
+      const caret = document.createRange();
+      caret.setStart(node, node.length);
+      caret.collapse(true);
+      return caret;
+    }
+    return caretInSpan(bestSpan, x, Math.max(r.top + 1, Math.min(r.bottom - 1, y)));
+  }
+
+  function updateTextHighlight(point) {
+    if (!textHighlight) return;
+    const end = textCaret(point, true);
+    if (!end) return;
+    const anchor = textHighlight.anchor;
+    const forward = anchor.compareBoundaryPoints(Range.START_TO_START, end) <= 0;
+    const first = forward ? anchor : end, last = forward ? end : anchor;
+    const layer = textLayerDiv.getBoundingClientRect();
+    const rects = [];
+    for (let span = first.startContainer.parentElement; span; span = span.nextElementSibling) {
+      const node = span.firstChild;
+      if (node?.nodeType !== Node.TEXT_NODE) continue;
+      const range = document.createRange();
+      range.setStart(node, node === first.startContainer ? first.startOffset : 0);
+      range.setEnd(node, node === last.startContainer ? last.startOffset : node.length);
+      if (range.toString().trim()) {
+        for (const box of range.getClientRects()) {
+          const left = Math.max(layer.left, box.left), right = Math.min(layer.right, box.right);
+          const top = Math.max(layer.top, box.top), bottom = Math.min(layer.bottom, box.bottom);
+          if (right > left && bottom > top) rects.push({
+            x: (left - layer.left) / layer.width, y: (top - layer.top) / layer.height,
+            width: (right - left) / layer.width, height: (bottom - top) / layer.height,
+          });
+        }
+      }
+      if (node === last.startContainer) break;
+    }
+    textHighlight.mark.rects = mergeHighlightRects(rects);
+    drawOverlay(canvas, pageIdx, textHighlight.mark);
+  }
+
+  function previewTextHighlight(event) {
+    if (textHighlight?.pointer !== event.pointerId) return;
+    textHighlight.latestPoint = { clientX: event.clientX, clientY: event.clientY };
+    if (textHighlight.rafId) return;
+    textHighlight.rafId = requestAnimationFrame(() => {
+      if (!textHighlight) return;
+      textHighlight.rafId = 0;
+      if (textHighlight.latestPoint) updateTextHighlight(textHighlight.latestPoint);
+    });
+  }
+
+  textLayerDiv.addEventListener("pointerdown", event => {
+    if (state.tool !== "highlight" || state.spacePanning || !event.isPrimary || event.button !== 0) return;
+    const anchor = textCaret(event, true);
+    if (!anchor) return;
+    event.preventDefault();
+    textLayerDiv.setPointerCapture(event.pointerId);
+    textHighlight = {
+      pointer: event.pointerId, anchor, rafId: 0, latestPoint: null,
+      mark: { id: uid(), kind: "markup", markupKind: "highlight", pageIndex: pageIdx,
+        ...highlightDefaults, rects: [] },
+    };
+  });
+  textLayerDiv.addEventListener("pointermove", previewTextHighlight);
+  textLayerDiv.addEventListener("pointerup", event => {
+    if (textHighlight?.pointer !== event.pointerId) return;
+    if (textHighlight.rafId) cancelAnimationFrame(textHighlight.rafId);
+    updateTextHighlight(event);
+    const { mark } = textHighlight;
+    textHighlight = null;
+    if (state.tool !== "highlight" || !mark.rects.length) {
+      drawOverlay(canvas, pageIdx);
+      return;
+    }
+    pushHistory();
+    state.items.push(mark);
+    state.selectedId = mark.id;
+    setActiveTool("select");
+    syncHistoryButtons();
+  });
+  textLayerDiv.addEventListener("lostpointercapture", event => {
+    if (textHighlight?.pointer === event.pointerId) {
+      if (textHighlight.rafId) cancelAnimationFrame(textHighlight.rafId);
+      textHighlight = null;
+      drawOverlay(canvas, pageIdx);
+    }
+  });
+
   // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
   textLayerDiv.addEventListener("pointerdown", (e) => {
     if (state.tool !== "select" || state.spacePanning) return;
@@ -2671,7 +2986,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       return;
     }
     const selectedItem = state.items.find((it) => it.id === state.selectedId && it.pageIndex === pageIdx);
-    const hit = hitTest(pageIdx, nx, ny);
+    const hit = hitTest(pageIdx, nx, ny, canvas);
 
     if ((selectedItem && hitResizeHandle(selectedItem, nx, ny)) || hit) {
       e.preventDefault();
@@ -2712,7 +3027,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     }
     if (state.tool !== "editText") return;
     const { nx, ny } = normCoords(e);
-    const hitReplaced = hitTest(pageIdx, nx, ny);
+    const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
     if (hitReplaced && hitReplaced.kind === "textReplace") {
       state.selectedId = hitReplaced.id;
       const styleObj = {
@@ -2814,7 +3129,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
 
     if (state.tool === "editText") {
       // Do NOT preventDefault or setPointerCapture on initial touch so 'click' fires cleanly on iPad/phone
-      const hitReplaced = hitTest(pageIdx, nx, ny);
+      const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
       if (hitReplaced && hitReplaced.kind === "textReplace") {
         state.selectedId = hitReplaced.id;
         pendingEditLine = {
@@ -2898,48 +3213,17 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       return;
     }
 
-    if (state.tool === "signature" || state.tool === "image") {
-      const mark = state.tool === "signature" ? state.pendingMark : null;
-      const dataUrl = mark ? mark.dataUrl : state.pendingImageDataUrl;
-      if (!dataUrl) return;
-      let width = 0.22, height = 0.1;
-      if (mark) {
-        const pageWidth = canvas.clientWidth / (1.35 * state.zoom);
-        width = mark.widthPt ? mark.widthPt / pageWidth : width;
-        height = width * canvas.clientWidth / canvas.clientHeight / mark.aspect;
-        const scale = 1 / Math.max(1, width, height);
-        width *= scale;
-        height *= scale;
-        state.pendingMark = null;
-      }
-      pushHistory();
-      const id = uid();
-      const item = {
-        id, kind: "image", pageIndex: pageIdx, dataUrl, width, height,
-        ...(mark && {signMark: signMarkSettings(mark)}),
-        x: Math.max(0, Math.min(1 - width, nx - width / 2)),
-        y: Math.max(0, Math.min(1 - height, ny - height / 2)),
-      };
-      state.items.push(item);
-      state.selectedId = id;
-      syncHistoryButtons();
-      setActiveTool("select");
-      drawOverlay(canvas, pageIdx);
-      showAnnotToolbar(item, canvas);
-      return;
-    }
-
-    if (state.tool === "draw" || state.tool === "highlight") {
+    if (state.tool === "draw") {
       activeDraft = {
         id: uid(),
         kind: "draw",
         pageIndex: pageIdx,
         points: [[nx, ny]],
-        color: state.tool === "highlight" ? state.color : drawDefaults.color,
-        fillColor: state.tool === "highlight" ? null : drawDefaults.fillColor,
-        strokeWidth: state.tool === "highlight" ? Math.max(12, state.size) : drawDefaults.strokeWidth,
-        isHighlight: state.tool === "highlight",
-        opacity: state.tool === "highlight" ? 0.35 : drawDefaults.opacity,
+        color: drawDefaults.color,
+        fillColor: drawDefaults.fillColor,
+        strokeWidth: drawDefaults.strokeWidth,
+        isHighlight: false,
+        opacity: drawDefaults.opacity,
       };
       return;
     }
@@ -3040,7 +3324,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         return;
       }
 
-      const hitReplaced = hitTest(pageIdx, nx, ny);
+      const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       const nextKey = found ? `${pageIdx}:${found.index}` : null;
@@ -3597,6 +3881,7 @@ async function exportPdf(coverIds) {
         .map((it) => ({
           page_index: it.pageIndex,
           kind: it.markupKind,
+          angle: it.angle || 0,
           rects: it.rects,
           color: it.color,
           opacity: it.opacity ?? 0.6,
@@ -3606,6 +3891,7 @@ async function exportPdf(coverIds) {
         .map((it) => ({
           page_index: it.pageIndex,
           points: it.points,
+          angle: it.angle || 0,
           fill_color: it.fillColor || null,
           color: it.color,
           stroke_width: it.strokeWidth,
@@ -3618,6 +3904,7 @@ async function exportPdf(coverIds) {
           page_index: it.pageIndex,
           shape: it.shape,
           rotation: it.rotation || 0,
+          angle: it.angle || 0,
           x: it.x,
           y: it.y,
           width: it.width,
@@ -3637,6 +3924,7 @@ async function exportPdf(coverIds) {
           height: it.height,
           data_url: it.dataUrl,
           rotation: it.rotation || 0,
+          angle: it.angle || 0,
         })),
       redactions: state.items
         .filter(it => it.kind === "redact" && coverIds.has(it.id))
@@ -3650,7 +3938,8 @@ async function exportPdf(coverIds) {
 
     const formData = new FormData();
     formData.append("file", state.file);
-    formData.append("operations", JSON.stringify(payload));
+    const operations = new Blob([JSON.stringify(payload)], { type: "application/json" });
+    formData.append("operations", operations, "operations.json");
 
     const res = await fetch("/api/pdf/apply", {
       method: "POST",

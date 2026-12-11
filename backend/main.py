@@ -85,14 +85,15 @@ def pdf_render_clean_page(
 @app.post("/api/pdf/apply")
 def pdf_apply(
     file: UploadFile = File(...),
-    operations: str = Form(...),
+    operations: UploadFile | str = File(...),
 ) -> Response:
     raw = file.file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty PDF file.")
 
     try:
-        edit_req = EditRequest.model_validate_json(operations)
+        payload = operations if isinstance(operations, str) else operations.file.read()
+        edit_req = EditRequest.model_validate_json(payload)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
 

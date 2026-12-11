@@ -1,5 +1,6 @@
 import base64
 import json
+import random
 import pymupdf as fitz
 from fastapi.testclient import TestClient
 
@@ -663,3 +664,21 @@ def test_redact_one_search_match_on_rotated_page_with_label():
         text = edited[0].get_text()
         assert text.count("12345") == 1
         assert "98765" in text and "PRIVATE" in text
+
+
+def test_apply_large_image_operations_file():
+    pixels = random.Random(42).randbytes(600 * 600 * 3)
+    png = fitz.Pixmap(fitz.csRGB, 600, 600, pixels, False).tobytes("png")
+    image = {
+        "page_index": 0, "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5,
+        "data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+    }
+    payload = json.dumps({"images": [image]}).encode()
+    assert len(payload) > 1024 * 1024
+    response = client.post("/api/pdf/apply", files={
+        "file": ("sample.pdf", make_sample_pdf(), "application/pdf"),
+        "operations": ("operations.json", payload, "application/json"),
+    })
+    assert response.status_code == 200
+    with fitz.open(stream=response.content, filetype="pdf") as edited:
+        assert edited[0].get_image_info()[0]["width"] == 600

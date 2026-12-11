@@ -51,6 +51,7 @@ class TextOp(BaseModel):
 
 
 class DrawOp(BaseModel):
+    angle: float = Field(default=0, ge=0, le=360)
     page_index: int = Field(ge=0)
     points: list[tuple[float, float]] = Field(min_length=2)
     color: str = "#ef4444"
@@ -61,6 +62,7 @@ class DrawOp(BaseModel):
 
 
 class ShapeOp(BaseModel):
+    angle: float = Field(default=0, ge=0, le=360)
     rotation: Literal[0, 90, 180, 270] = 0
     page_index: int = Field(ge=0)
     shape: Literal["rect", "rounded_rect", "circle", "line", "triangle", "hexagon", "arrow"]
@@ -81,6 +83,7 @@ class ShapeOp(BaseModel):
 
 
 class ImageOp(BaseModel):
+    angle: float = Field(default=0, ge=0, le=360)
     rotation: Literal[0, 90, 180, 270] = 0
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
@@ -125,6 +128,7 @@ class TextReplaceOp(BaseModel):
 
 
 class TextMarkupOp(BaseModel):
+    angle: float = Field(default=0, ge=0, le=360)
     page_index: int = Field(ge=0)
     kind: Literal["highlight", "underline", "strikeout", "squiggly"]
     rects: list[CropBox] = Field(min_length=1)

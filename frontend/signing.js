@@ -1,11 +1,9 @@
-const fonts = [
-  ['Signature', '"Snell Roundhand", "Segoe Script", "Z003", cursive', 'normal'],
-  ['Classic', 'Georgia, "Times New Roman", serif', 'italic'],
-  ['Handwritten', '"Bradley Hand", "Comic Sans MS", cursive', 'normal'],
-  ['Formal', 'Palatino, "Book Antiqua", serif', 'italic'],
-  ['Modern', '"Trebuchet MS", sans-serif', 'normal'],
-  ['Typewriter', '"Courier New", monospace', 'italic'],
-];
+const fonts = ['Allura', 'Alex Brush', 'Great Vibes', 'Sacramento', 'Dancing Script', 'Caveat'];
+
+function fontFamily(mode, index) {
+  return mode === 'date' ? '"Trebuchet MS", sans-serif' : `"${fonts[index]}", cursive`;
+}
+
 const inks = ['#000000', '#ffffff', '#bdbdbd', '#ff1515', '#a3ce35', '#2196f3', '#df41ed', '#ff9900'];
 
 export function setupSigning(onPlace) {
@@ -44,13 +42,13 @@ export function setupSigning(onPlace) {
     return span;
   }
 
-  fonts.forEach(([name, family, style], index) => {
+  fonts.forEach((name, index) => {
     const span = choice(el('sig-fonts'), 'signature-font', index, 'Your Name', name, value => {
       styles.type.font = value;
       refresh();
     });
-    span.style.fontFamily = family;
-    span.style.fontStyle = style;
+    span.style.fontFamily = fontFamily('type', index);
+    span.title = name;
   });
   for (const weight of [300, 400, 600, 800]) {
     const span = choice(dialog.querySelector('.sig-weights'), 'signature-weight', weight, 'Aa', 'Weight ' + weight, value => {
@@ -77,8 +75,8 @@ export function setupSigning(onPlace) {
     const textStyle = styles[mode];
     done.disabled = mode === 'draw' ? !strokes.length : textStyle ? !textStyle.text.trim() : !photo;
     if (textStyle) {
-      const [, family, style] = fonts[textStyle.font];
-      Object.assign(preview.style, {fontFamily: family, fontStyle: style, fontWeight: textStyle.weight,
+      const family = fontFamily(mode, textStyle.font);
+      Object.assign(preview.style, {fontFamily: family, fontWeight: textStyle.weight,
         fontSize: textStyle.size + 'pt', color: textStyle.color});
       preview.textContent = textStyle.text;
       size.nextElementSibling.value = textStyle.size + ' pt';
@@ -97,6 +95,7 @@ export function setupSigning(onPlace) {
     const importing = mode === 'import' || mode === 'stamp';
     const textStyle = styles[mode];
     dialog.dataset.mode = mode;
+    el('sig-font-error').hidden = true;
     el('sig-title').textContent = mode === 'stamp' ? 'Select File' : mode === 'date' ? 'Date' : 'Draw Signature';
     el('sig-tabs').hidden = mode === 'stamp' || mode === 'date';
     for (const button of el('sig-tabs').children) button.setAttribute('aria-pressed', button.dataset.mode === mode);
@@ -199,8 +198,8 @@ export function setupSigning(onPlace) {
   function typedMark(style) {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    const [, family, slant] = fonts[style.font];
-    const font = `${slant} ${style.weight} ${style.size}px ${family}`;
+    const family = fontFamily(mode, style.font);
+    const font = `${style.weight} ${style.size}px ${family}`;
     ctx.font = font;
     const text = style.text.trim();
     const metrics = ctx.measureText(text);
@@ -256,7 +255,27 @@ export function setupSigning(onPlace) {
   };
   el('sig-back').onclick = () => dialog.close();
   dialog.onclose = () => { fileVersion++; pointer = null; };
-  done.onclick = () => {
+  done.onclick = async () => {
+    const error = el('sig-font-error');
+    error.hidden = true;
+    if (mode === 'type') {
+      const selected = styles.type.font;
+      const session = fileVersion;
+      const descriptor = `${styles.type.weight} 24px "${fonts[selected]}"`;
+      if (!document.fonts.check(descriptor)) {
+        done.disabled = true;
+        try {
+          await document.fonts.load(descriptor);
+        } catch {
+          error.hidden = false;
+          refresh();
+          return;
+        }
+        if (!dialog.open || session !== fileVersion || styles.type.font !== selected) return;
+        refresh();
+        if (done.disabled) return;
+      }
+    }
     let image = photo;
     const settings = {mode};
     if (styles[mode]) {
