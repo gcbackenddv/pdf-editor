@@ -478,6 +478,31 @@ def _to_pdf_rect(page: fitz.Page, x: float, y: float, w: float, h: float) -> fit
     return fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
 
+def find_redaction_matches(pdf_bytes: bytes, query: str) -> list[dict]:
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    matches = []
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page in doc:
+            blocks = page.get_text("rawdict", flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+            for block in blocks:
+                for line in block.get("lines", []):
+                    chars = [ch for span in line["spans"] for ch in span["chars"]]
+                    text = "".join(ch["c"] for ch in chars)
+                    boxes = [ch["bbox"] for ch in chars for _ in ch["c"]]
+                    for match in pattern.finditer(text):
+                        rect = fitz.Rect(boxes[match.start()])
+                        for box in boxes[match.start() + 1:match.end()]:
+                            rect |= box
+                        rect = (rect * page.rotation_matrix) & page.rect
+                        if rect.is_empty:
+                            continue
+                        matches.append(dict(pageIndex=page.number, x=rect.x0 / page.rect.width,
+                                            y=rect.y0 / page.rect.height, width=rect.width / page.rect.width,
+                                            height=rect.height / page.rect.height,
+                                            context=text[max(0, match.start()-28):match.end()+28]))
+    return matches
+
+
 def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -494,7 +519,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         for r in req.redactions:
             if 0 <= r.page_index < page_count:
                 page = doc[r.page_index]
-                rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
+                rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height) * page.derotation_matrix
                 page.add_redact_annot(rect, fill=hex_to_rgb(r.fill_color))
                 redacted_pages.add(r.page_index)
         for p_idx in redacted_pages:
@@ -657,6 +682,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             shape.draw_polyline(pts)
             shape.finish(
                 color=color,
+                fill=hex_to_rgb(d.fill_color) if d.fill_color and not d.is_highlight else None,
+                fill_opacity=opacity,
+                closePath=False,
                 width=d.stroke_width,
                 stroke_opacity=opacity,
                 lineCap=1,
@@ -672,16 +700,27 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             pw, ph = page.rect.width, page.rect.height
             x0, y0 = s.x * pw, s.y * ph
             x1, y1 = (s.x + s.width) * pw, (s.y + s.height) * ph
-            stroke = hex_to_rgb(s.stroke_color)
+            center = fitz.Point((x0 + x1) / 2, (y0 + y1) / 2)
+            if s.rotation % 180:
+                width = math.copysign(abs(y1 - y0), s.width)
+                height = math.copysign(abs(x1 - x0), s.height)
+                x0, x1 = center.x - width / 2, center.x + width / 2
+                y0, y1 = center.y - height / 2, center.y + height / 2
+            stroke = hex_to_rgb(s.stroke_color) if s.stroke_color else None
             fill = hex_to_rgb(s.fill_color) if s.fill_color else None
             shape = page.new_shape()
 
-            if s.shape == "rect":
+            if s.shape in ("rect", "rounded_rect"):
                 rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-                shape.draw_rect(rect)
+                shape.draw_rect(rect, radius=0.2 if s.shape == "rounded_rect" else None)
             elif s.shape == "circle":
                 rect = fitz.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
                 shape.draw_oval(rect)
+            elif s.shape == "hexagon":
+                dx = (x1 - x0) / 4
+                mid = (y0 + y1) / 2
+                shape.draw_polyline([(x0, mid), (x0 + dx, y0), (x1 - dx, y0),
+                                     (x1, mid), (x1 - dx, y1), (x0 + dx, y1)])
             elif s.shape == "triangle":
                 shape.draw_polyline([((x0 + x1) / 2, min(y0, y1)),
                                      (x1, max(y0, y1)), (x0, max(y0, y1))])
@@ -705,8 +744,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
 
             shape.finish(
                 color=stroke,
-                fill=fill if s.shape in ("rect", "circle", "triangle") else None,
-                closePath=s.shape in ("rect", "circle", "triangle"),
+                fill=fill if s.shape in ("rect", "rounded_rect", "circle", "triangle", "hexagon") else None,
+                closePath=s.shape in ("rect", "rounded_rect", "circle", "triangle", "hexagon"),
+                morph=(center, fitz.Matrix(-s.rotation)) if s.rotation else None,
                 width=s.stroke_width,
                 stroke_opacity=s.opacity,
                 fill_opacity=s.opacity if fill else 1.0,
@@ -763,6 +803,18 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                     color,
                     t.opacity,
                 )
+
+        rotation_deltas = {op.page_index: op.rotate_delta for op in req.pages}
+        for r in req.redactions:
+            if not r.label or not 0 <= r.page_index < page_count:
+                continue
+            page = doc[r.page_index]
+            rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height) * page.derotation_matrix
+            rgb = hex_to_rgb(r.fill_color)
+            ink = "black" if sum(c * w for c, w in zip(rgb, (0.299, 0.587, 0.114))) > 0.5 else "white"
+            content = f'<div style="text-align:center;color:{ink}">{html_lib.escape(r.label)}</div>'
+            page.insert_htmlbox(rect, content, css="* { margin:0; padding:0; font-family:sans-serif; }",
+                                rotate=(page.rotation + rotation_deltas.get(r.page_index, 0)) % 360)
 
         # 6. Per-page Crop & Rotation
         deleted_indices: set[int] = set()

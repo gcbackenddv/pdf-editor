@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CropBox(BaseModel):
@@ -54,22 +54,30 @@ class DrawOp(BaseModel):
     page_index: int = Field(ge=0)
     points: list[tuple[float, float]] = Field(min_length=2)
     color: str = "#ef4444"
+    fill_color: str | None = None
     stroke_width: float = Field(gt=0.2, le=80.0, default=3.0)
     opacity: float = Field(ge=0.05, le=1.0, default=1.0)
     is_highlight: bool = False
 
 
 class ShapeOp(BaseModel):
+    rotation: Literal[0, 90, 180, 270] = 0
     page_index: int = Field(ge=0)
-    shape: Literal["rect", "circle", "line", "triangle", "arrow"]
+    shape: Literal["rect", "rounded_rect", "circle", "line", "triangle", "hexagon", "arrow"]
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
     width: float = Field(ge=-1.0, le=1.0)
     height: float = Field(ge=-1.0, le=1.0)
-    stroke_color: str = "#2563eb"
+    stroke_color: str | None = "#2563eb"
     fill_color: str | None = None
     stroke_width: float = Field(gt=0.2, le=50.0, default=2.5)
     opacity: float = Field(ge=0.05, le=1.0, default=1.0)
+
+    @model_validator(mode="after")
+    def validate_visible_shape(self):
+        if self.stroke_color is None and (not self.fill_color or self.shape in ("line", "arrow")):
+            raise ValueError("A shape without a stroke requires a visible fill.")
+        return self
 
 
 class ImageOp(BaseModel):
@@ -82,6 +90,7 @@ class ImageOp(BaseModel):
 
 
 class RedactOp(BaseModel):
+    label: str = Field(default="", max_length=120)
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
