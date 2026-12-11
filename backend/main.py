@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from backend.models import CleanPageRequest, EditRequest
-from backend.pdf_service import apply_edits, extract_text_lines, inspect_pdf, render_clean_page_png
+from backend.pdf_service import apply_edits, find_redaction_matches, extract_text_lines, inspect_pdf, render_clean_page_png
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -46,6 +46,14 @@ def pdf_text_blocks(file: UploadFile = File(...), group_paragraphs: bool = True)
         return extract_text_lines(raw, group_paragraphs=group_paragraphs)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid PDF: {exc}") from exc
+
+
+@app.post("/api/pdf/redaction-matches")
+def redaction_matches(file: UploadFile = File(...), query: str = Form(..., min_length=1, max_length=256)) -> dict:
+    try:
+        return {"matches": find_redaction_matches(file.file.read(), query)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/pdf/render-clean-page")
