@@ -641,3 +641,25 @@ def test_source_paragraph_leading_survives_an_appended_line():
         assert len(lines) == 4
         origins = [l["spans"][0]["origin"][1] for l in lines]
         assert all(abs(b - a - 20) < .01 for a, b in zip(origins, origins[1:]))
+
+
+def test_redact_one_search_match_on_rotated_page_with_label():
+    with fitz.open() as doc:
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((45, 80), "Code 12345, keep 98765, code 12345.")
+        page.set_rotation(90)
+        pdf = doc.tobytes()
+
+    files = {"file": ("codes.pdf", pdf, "application/pdf")}
+    result = client.post("/api/pdf/redaction-matches", files=files, data={"query": "12345"})
+    assert result.status_code == 200
+    first, second = result.json()["matches"]
+    assert first["pageIndex"] == second["pageIndex"] == 0
+    box = {key: first[key] for key in ("x", "y", "width", "height")}
+    operations = {"redactions": [{"page_index": 0, **box, "label": "PRIVATE"}]}
+    response = client.post("/api/pdf/apply", files=files, data={"operations": json.dumps(operations)})
+    assert response.status_code == 200
+    with fitz.open(stream=response.content, filetype="pdf") as edited:
+        text = edited[0].get_text()
+        assert text.count("12345") == 1
+        assert "98765" in text and "PRIVATE" in text
