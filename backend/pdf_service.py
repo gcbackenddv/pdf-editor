@@ -10,6 +10,7 @@ import pymupdf as fitz
 
 from backend.embedded_fonts import complete_face, embedded_fonts, font_names, installed_face
 from backend.models import EditRequest
+from backend.pdf_images import change_images, image_placements
 from backend.type3_fonts import outline_faces
 
 
@@ -234,7 +235,7 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         if embedded_weight is not None:
                             font_weights[face] = embedded_weight
                         fonts[face] = encoded
-            raw_dict = page.get_text("dict")
+            raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
             paragraphs_out = []
             raw_lines = []
 
@@ -353,7 +354,7 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         }
                     )
 
-            pages_out.append({"page_index": idx, "lines": paragraphs_out})
+            pages_out.append({"page_index": idx, "lines": paragraphs_out, "images": image_placements(page)})
         return {"pages": pages_out, "fonts": fonts, "font_weights": font_weights, "font_families": face_families, "font_aliases": source_aliases}
     finally:
         doc.close()
@@ -365,6 +366,7 @@ def render_clean_page_png(
     rects: list,
     rotation_delta: int = 0,
     scale: float = 1.35,
+    image_indexes: set[int] | None = None,
 ) -> bytes:
     """Remove specified text rects transparently and render the clean background page as PNG."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -372,6 +374,7 @@ def render_clean_page_png(
         if not (0 <= page_index < len(doc)):
             raise ValueError("Invalid page_index")
         page = doc[page_index]
+        change_images(page, dict.fromkeys(image_indexes or ()))
         if rects:
             for r in rects:
                 rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
@@ -599,6 +602,25 @@ def find_redaction_matches(pdf_bytes: bytes, query: str) -> list[dict]:
     return matches
 
 
+def _insert_image(page, img):
+    rect = _to_pdf_rect(page, img.x, img.y, img.width, img.height) * page.derotation_matrix
+    img_bytes = decode_data_url(img.data_url)
+    if img.angle % 180 == 0:
+        quarter_turn = int(page.rotation - img.rotation - img.angle) % 360
+        page.insert_image(rect, stream=img_bytes, keep_proportion=False, rotate=quarter_turn)
+    else:
+        # Form XObjects support arbitrary image angles without rasterizing again.
+        with fitz.open() as source:
+            plane = source.new_page(width=rect.width, height=rect.height)
+            plane.insert_image(plane.rect, stream=img_bytes, keep_proportion=False,
+                               rotate=(page.rotation - img.rotation) % 360)
+            envelope = plane.rect * fitz.Matrix(img.angle)
+            cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
+            target = fitz.Rect(cx - envelope.width / 2, cy - envelope.height / 2,
+                               cx + envelope.width / 2, cy + envelope.height / 2)
+            page.show_pdf_page(target, source, rotate=-img.angle)
+
+
 def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
@@ -606,9 +628,18 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
 
         if (req.page_order is None or req.page_order == list(range(page_count))) and not any(
             (req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
-             req.shapes, req.images, req.redactions)
+             req.shapes, req.images, req.image_changes, req.redactions)
         ):
             return pdf_bytes
+
+        changes: dict[int, dict[int, bytes | None]] = {}
+        for change in req.image_changes:
+            if change.page_index >= page_count:
+                raise ValueError("Invalid image page")
+            data = decode_data_url(change.data_url) if change.data_url is not None else None
+            changes.setdefault(change.page_index, {})[change.image_index] = data
+        for index, replacements in changes.items():
+            change_images(doc[index], replacements)
 
         text_edits = [*req.text_replacements, *req.texts]
         edited_pages = {op.page_index for op in text_edits
@@ -634,6 +665,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height) * page.derotation_matrix
                 page.add_redact_annot(rect, fill=hex_to_rgb(r.fill_color))
                 redacted_pages.add(r.page_index)
+        # Insert pictures first on these pages so covers also redact new pixels.
+        for img in req.images:
+            if img.page_index in redacted_pages:
+                _insert_image(doc[img.page_index], img)
         for p_idx in redacted_pages:
             doc[p_idx].apply_redactions()
 
@@ -831,26 +866,8 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
 
         # 4. Images & Signatures
         for img in req.images:
-            if not (0 <= img.page_index < page_count):
-                continue
-            page = doc[img.page_index]
-            rect = _to_pdf_rect(page, img.x, img.y, img.width, img.height)
-            img_bytes = decode_data_url(img.data_url)
-            if img.angle % 180 == 0:
-                quarter_turn = int(-img.rotation - img.angle) % 360
-                page.insert_image(rect, stream=img_bytes, keep_proportion=False, rotate=quarter_turn)
-            else:
-                # Form XObjects support arbitrary image angles without rasterizing again.
-                with fitz.open() as source:
-                    plane = source.new_page(width=rect.width, height=rect.height)
-                    plane.insert_image(plane.rect, stream=img_bytes, keep_proportion=False,
-                                       rotate=(-img.rotation) % 360)
-                    envelope = plane.rect * fitz.Matrix(img.angle)
-                    cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
-                    target = fitz.Rect(cx - envelope.width / 2, cy - envelope.height / 2,
-                                       cx + envelope.width / 2, cy + envelope.height / 2)
-                    page.show_pdf_page(target, source, rotate=-img.angle)
-
+            if 0 <= img.page_index < page_count and img.page_index not in redacted_pages:
+                _insert_image(doc[img.page_index], img)
 
         # 5. Text Annotations
         for t in req.texts:
