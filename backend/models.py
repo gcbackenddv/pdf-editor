@@ -9,6 +9,11 @@ class CropBox(BaseModel):
     height: float = Field(gt=0.0, le=1.0)
 
 
+class BlankPage(BaseModel):
+    width: float = Field(gt=0, allow_inf_nan=False)
+    height: float = Field(gt=0, allow_inf_nan=False)
+
+
 class PageOp(BaseModel):
     page_index: int = Field(ge=0)
     rotate_delta: int = 0
@@ -31,6 +36,7 @@ class TextRun(BaseModel):
 
 
 class TextOp(BaseModel):
+    auto_width: bool = False
     alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
@@ -152,6 +158,7 @@ class CleanPageRequest(BaseModel):
 
 
 class EditRequest(BaseModel):
+    blank_pages: list[BlankPage] = Field(default_factory=list)
     page_order: list[int] | None = None
     pages: list[PageOp] = Field(default_factory=list)
     texts: list[TextOp] = Field(default_factory=list)
