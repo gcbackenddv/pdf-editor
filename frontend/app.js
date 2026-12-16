@@ -42,6 +42,8 @@ const thumbnailsList = document.getElementById("thumbnails-list");
 const sidebarEl = document.getElementById("sidebar");
 const sidebarToggleBtn = document.getElementById("sidebar-toggle-btn");
 const pageCountBadge = document.getElementById("page-count-badge");
+const addPageBtn = document.getElementById("add-page-btn");
+const removePageBtn = document.getElementById("remove-page-btn");
 const pagePillBar = document.getElementById("page-pill-bar");
 const prevPageBtn = document.getElementById("prev-page-btn");
 const nextPageBtn = document.getElementById("next-page-btn");
@@ -95,21 +97,31 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
+function blankPages() {
+  return state.pages.slice(state.pdfDoc.numPages);
+}
+
 function historySnapshot() {
-  return JSON.stringify({ items: state.items, rotations: state.rotations, imagesReady: state.imagesReady });
+  return JSON.stringify({
+    items: state.items, imagesReady: state.imagesReady, rotations: state.rotations, crops: state.crops,
+    pageOrder: state.pageOrder, deleted: [...state.deleted], blanks: blankPages(), current: currentPageIndex(),
+  });
 }
 
 function restoreHistory(snapshot) {
-  const { items, rotations, imagesReady } = JSON.parse(snapshot);
-  for (const item of items) {
-    if (!["redact", "image"].includes(item.kind)) continue;
-    const delta = (state.rotations[item.pageIndex] || 0) - (rotations[item.pageIndex] || 0);
-    if (delta) {
-      Object.assign(item, rotateCoverRect(item, delta));
-      if (item.kind === "image") item.rotation = ((item.rotation || 0) + delta + 360) % 360;
-    }
-  }
+  const { items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = JSON.parse(snapshot);
+  const layoutChanged = pageOrder.join() !== state.pageOrder.join() ||
+    deleted.join() !== [...state.deleted].join() ||
+    JSON.stringify(rotations) !== JSON.stringify(state.rotations);
+  state.rotations = rotations;
+  state.crops = crops;
   state.items = imagesReady ? items : [...images.originals(), ...items];
+  if (layoutChanged) {
+    state.pages = state.pages.slice(0, state.pdfDoc.numPages).concat(blanks);
+    state.pageOrder = pageOrder;
+    state.deleted = new Set(deleted);
+    refreshPageList(current);
+  }
 }
 
 function pushHistory(snapshot = historySnapshot()) {
@@ -153,6 +165,10 @@ for (const palette of palettes) {
     if (color) button.style.backgroundColor = color;
     palette.insertBefore(button, palette.lastElementChild);
   }
+}
+
+function isPlacedText(item) {
+  return item?.kind === "text" || item?.kind === "textReplace";
 }
 
 function isTextHighlight(item) {
@@ -446,8 +462,24 @@ toolsBar.addEventListener("click", (e) => {
     images.open();
     return;
   }
+  // Switching tools clears the selection. Keep the text the user just placed.
+  const selected = getSelectedItem();
   setActiveTool(tool === "shapes" ? shapePicker.querySelector(":checked").value : tool);
   if (tool === "editText") {
+    if (isPlacedText(selected)) {
+      const canvas = pagesContainer.querySelector(`.page-wrapper[data-page="${selected.pageIndex}"] .overlay-canvas`);
+      if (canvas) {
+        const page = canvas.getBoundingClientRect();
+        const view = viewportEl.getBoundingClientRect();
+        const x = page.left + selected.x * page.width;
+        const y = page.top + selected.y * page.height;
+        if (x < view.right && x + selected.width * page.width > view.left &&
+            y < view.bottom && y + selected.height * page.height > view.top) {
+          editPlacedText(selected, canvas);
+          return;
+        }
+      }
+    }
     showToast("Tap or drag any text on the PDF");
   } else if (tool === "select") {
     showToast(e.pointerType === "touch"
@@ -534,10 +566,19 @@ const mountedPages = new Map();
 let resizeTimer;
 let scrollFrame;
 
-function pageViewport(index, zoom) {
+function scaledPage(index, scale) {
   const page = state.pages[index];
-  const rotation = (page.rotate + (state.rotations[index] || 0)) % 360;
-  return page.getViewport({ scale: 1.35 * zoom, rotation });
+  const delta = state.rotations[index] || 0;
+  if (index < state.pdfDoc.numPages) {
+    return page.getViewport({ scale, rotation: (page.rotate + delta) % 360 });
+  }
+  const { width, height } = page;
+  return delta % 180 ? { width: height * scale, height: width * scale }
+    : { width: width * scale, height: height * scale };
+}
+
+function pageViewport(index, zoom) {
+  return scaledPage(index, 1.35 * zoom);
 }
 
 function fitZoom() {
@@ -575,9 +616,15 @@ new ResizeObserver(() => {
   }
 }).observe(viewportEl);
 
+// Several short pages can share the same scroll position. Keep an explicit
+// jump (including Add Page) active until the user scrolls away.
+let pageJump = null;
 function currentPageIndex() {
   const pages = pagesContainer.children;
   if (!pages.length) return -1;
+  if (pageJump && pages[pageJump.index] === pageJump.page &&
+      Math.abs(viewportEl.scrollTop - pageJump.top) < 1) return pageJump.index;
+  pageJump = null;
   if (viewportEl.scrollTop > 0 && viewportEl.scrollTop + viewportEl.clientHeight >= viewportEl.scrollHeight - 1) {
     return pages.length - 1;
   }
@@ -619,6 +666,7 @@ function jumpToPageNumber(num) {
   const index = Math.min(pages.length - 1, Math.max(0, Math.trunc(Number(num) || 1) - 1));
   pageJumpInput.value = String(index + 1);
   pages[index].scrollIntoView({ block: "start", inline: "nearest" });
+  pageJump = { index, page: pages[index], top: viewportEl.scrollTop };
   showPageNumber(index);
 }
 
@@ -895,9 +943,50 @@ function visiblePages() {
   return state.pageOrder.filter((idx) => !state.deleted.has(idx));
 }
 
-async function renderThumbnails() {
+function refreshPageList(focusIndex) {
+  state.selectedId = null;
+  state.hoveredLineKey = null;
+  hideTextSelectionMenu();
+  syncHistoryButtons();
+  renderPages();
+  if (focusIndex != null) jumpToPageNumber(focusIndex + 1);
+  renderThumbnails(focusIndex);
+  if (searchInput.value) runSearch(searchInput.value, false);
+}
+
+addPageBtn.addEventListener("click", () => {
+  activeEditorSession?.commit();
+  const pos = currentPageIndex();
+  const after = visiblePages()[pos];
+  if (after == null) return;
+  pushHistory();
+  // Blank IDs follow the original PDF indices, independent of display order.
+  const { width, height } = scaledPage(after, 1);
+  const index = state.pages.push({ width, height }) - 1;
+  state.pageOrder.splice(state.pageOrder.indexOf(after) + 1, 0, index);
+  closeMobileSidebar();
+  refreshPageList(pos + 1);
+  showToast(`Added blank page ${pos + 2}`);
+});
+
+function removePage(index) {
+  activeEditorSession?.commit();
+  const pages = visiblePages();
+  const pos = pages.indexOf(index);
+  if (pos < 0 || pages.length <= 1) return;
+  pushHistory();
+  const current = currentPageIndex();
+  state.deleted.add(index);
+  refreshPageList(current === pos ? Math.min(pos, pages.length - 2) : undefined);
+  showToast(`Removed page ${pos + 1} · Undo to restore`);
+}
+
+removePageBtn.addEventListener("click", () => removePage(visiblePages()[currentPageIndex()]));
+
+async function renderThumbnails(focusIndex) {
   thumbnailsList.innerHTML = "";
   const pages = visiblePages();
+  removePageBtn.disabled = pages.length <= 1;
   pageCountBadge.textContent = String(pages.length);
   pageTotalLabel.textContent = `/ ${pages.length}`;
   pageJumpInput.max = String(pages.length);
@@ -905,8 +994,7 @@ async function renderThumbnails() {
   for (let pos = 0; pos < pages.length; pos++) {
     const origIdx = pages[pos];
     const page = state.pages[origIdx];
-    const rot = (page.rotate + (state.rotations[origIdx] || 0)) % 360;
-    const viewport = page.getViewport({ scale: 0.24, rotation: rot });
+    const viewport = scaledPage(origIdx, 0.24);
 
     const card = document.createElement("div");
     card.className = "thumb-card";
@@ -940,6 +1028,7 @@ async function renderThumbnails() {
     rotBtn.textContent = "↻";
     rotBtn.title = "Rotate 90°";
     rotBtn.onclick = async () => {
+      pushHistory();
       for (const item of state.items) {
         if (item.pageIndex !== origIdx || !["redact", "image"].includes(item.kind)) continue;
         Object.assign(item, rotateCoverRect(item, 90));
@@ -953,46 +1042,37 @@ async function renderThumbnails() {
     const upBtn = document.createElement("button");
     upBtn.textContent = "↑";
     upBtn.title = "Move Up";
-    upBtn.onclick = async () => {
-      if (pos === 0) return;
-      const a = state.pageOrder.indexOf(pages[pos]);
-      const b = state.pageOrder.indexOf(pages[pos - 1]);
-      [state.pageOrder[a], state.pageOrder[b]] = [state.pageOrder[b], state.pageOrder[a]];
-      renderPages();
-      await renderThumbnails();
-    };
+    upBtn.disabled = pos === 0;
 
     const downBtn = document.createElement("button");
     downBtn.textContent = "↓";
     downBtn.title = "Move Down";
-    downBtn.onclick = async () => {
-      if (pos === pages.length - 1) return;
-      const a = state.pageOrder.indexOf(pages[pos]);
-      const b = state.pageOrder.indexOf(pages[pos + 1]);
+    downBtn.disabled = pos === pages.length - 1;
+    const movePage = (to) => {
+      pushHistory();
+      const a = state.pageOrder.indexOf(origIdx);
+      const b = state.pageOrder.indexOf(pages[to]);
       [state.pageOrder[a], state.pageOrder[b]] = [state.pageOrder[b], state.pageOrder[a]];
-      renderPages();
-      await renderThumbnails();
+      refreshPageList(to);
     };
+    upBtn.onclick = () => movePage(pos - 1);
+    downBtn.onclick = () => movePage(pos + 1);
 
     const delBtn = document.createElement("button");
     delBtn.className = "del-page";
     delBtn.textContent = "✕";
-    delBtn.title = "Delete Page";
-    delBtn.onclick = async () => {
-      if (visiblePages().length <= 1) {
-        showToast("Cannot delete the last remaining page");
-        return;
-      }
-      state.deleted.add(origIdx);
-      renderPages();
-      await renderThumbnails();
-    };
+    delBtn.title = "Remove page " + (pos + 1);
+    delBtn.setAttribute("aria-label", delBtn.title);
+    delBtn.disabled = pages.length <= 1;
+    delBtn.onclick = () => removePage(origIdx);
 
     btns.append(rotBtn, upBtn, downBtn, delBtn);
     actions.append(btns);
     card.append(canvas, actions);
     thumbnailsList.append(card);
     if (Number(pageJumpInput.value) === pos + 1) card.setAttribute("aria-current", "page");
+    if (pos === focusIndex) card.scrollIntoView({ block: "nearest" });
+    if (origIdx >= state.pdfDoc.numPages) continue;
     try {
       await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     } catch (error) {
@@ -1013,6 +1093,7 @@ function releasePage(wrapper) {
 }
 
 function clearPages() {
+  pageJump = null;
   pageObserver?.disconnect();
   for (const wrapper of mountedPages.keys()) releasePage(wrapper);
   pagesContainer.replaceChildren();
@@ -1105,20 +1186,25 @@ async function paintPage(wrapper, signal) {
 
   wrapper.append(pdfCanvas, overlayCanvas, textLayerDiv);
 
-  const task = page.render({
-    canvasContext: pdfCanvas.getContext("2d"),
-    viewport,
-    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
-  });
-  const cancel = () => task.cancel();
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    await task.promise;
-  } finally {
-    signal.removeEventListener("abort", cancel);
+  const context = pdfCanvas.getContext("2d");
+  if (origIdx >= state.pdfDoc.numPages) {
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, pdfCanvas.width, pdfCanvas.height);
+  } else {
+    const task = page.render({
+      canvasContext: context, viewport,
+      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+    });
+    const cancel = () => task.cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await task.promise;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+    if (signal.aborted) return;
+    await renderSelectableTextLayer(page, viewport, textLayerDiv);
   }
-  if (signal.aborted) return;
-  await renderSelectableTextLayer(page, viewport, textLayerDiv);
   if (signal.aborted) return;
   attachOverlayEvents(overlayCanvas, textLayerDiv, origIdx, signal);
   if (images.removals(origIdx).length || state.items.some((it) => it.kind === "textReplace" && it.pageIndex === origIdx)) {
@@ -1312,7 +1398,12 @@ function getSelectedItem() {
   return state.items.find((it) => it.id === state.selectedId) || null;
 }
 
-function fontFamilyCss(family, sourceFont) {
+function fontFamilyCss(family, sourceFont, addedText = false) {
+  if (addedText && !sourceFont) {
+    const latin = { sans: "EditorSans", serif: "EditorSerif", mono: "EditorMono" }[family];
+    const bengali = family === "serif" ? "EditorBengaliSerif" : "EditorBengaliSans";
+    return `${latin}, ${bengali}, ${fontFamilyCss(family)}`;
+  }
   if (sourceFont?.startsWith("Type3 (")) {
     const fallback = { sans: "Noto Sans", serif: "Noto Serif", mono: "Noto Sans Mono" }[family];
     const names = [documentFonts.get(sourceFont), fallback].filter(Boolean);
@@ -1329,11 +1420,11 @@ function fontFamilyCss(family, sourceFont) {
   return "Helvetica, Arial, sans-serif";
 }
 
-function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null, fontWeight = null) {
+function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null, fontWeight = null, addedText = false) {
   const pxFont = fontSize * 1.35 * state.zoom;
   const weight = Number(fontWeight) || (bold ? 700 : 400);
   const style = `${italic ? "italic " : ""}${weight !== 400 ? `${weight} ` : ""}`;
-  return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family, sourceFont)}` };
+  return { pxFont, css: `${style}${pxFont}px ${fontFamilyCss(family, sourceFont, addedText)}` };
 }
 
 function rgbCssToHex(rgb) {
@@ -1622,10 +1713,12 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const basePx = fmt.fontSize * 1.35 * state.zoom;
   editor.style.fontSize = `${basePx}px`;
   editor.dataset.ptSize = String(fmt.fontSize);
-  editor.style.fontFamily = fontFamilyCss(fmt.fontFamily, fmt.sourceFont);
+  editor.style.fontFamily = fontFamilyCss(fmt.fontFamily, fmt.sourceFont, styleOpts.addedText);
+  editor.dataset.fontFamily = fmt.fontFamily;
   editor.style.color = textPaint(fmt.color, fmt.alpha);
   editor.style.fontWeight = String(fmt.fontWeight);
   editor.style.fontStyle = fmt.italic ? "italic" : "normal";
+  editor.style.textDecoration = "none";
 
   const hex = fmt.color.replace("#", "");
   const r = parseInt(hex.slice(0, 2), 16) || 0;
@@ -1641,7 +1734,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       const sp = document.createElement("span");
       sp.textContent = run.text;
       sp.dataset.sourceFont = run.sourceFont || "";
-      sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont);
+      sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont, styleOpts.addedText);
       sp.dataset.ptSize = String(run.fontSize);
       sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
       sp.style.color = textPaint(run.color, run.alpha);
@@ -1654,7 +1747,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       editor.appendChild(sp);
     }
   };
-  renderRunsToEditor(initialRuns);
+  // A blank span can intercept the first keystroke with stale styling.
+  if (initialText || styleOpts.runs?.length) renderRunsToEditor(initialRuns);
 
   const originalEditorHtml = editor.innerHTML;
   const originalAlignment = fmt.alignment;
@@ -1671,13 +1765,25 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         fmt.fontSize = selectedSize;
         if (activeTab === "size") renderFormatSubrow();
       }
-      const weight = Number(getComputedStyle(element).fontWeight);
-      if (weight && weight !== fmt.fontWeight) {
+      const computed = getComputedStyle(element);
+      const weight = Number(computed.fontWeight);
+      const family = element.closest("[data-font-family]")?.dataset.fontFamily || fmt.fontFamily;
+      if (weight !== fmt.fontWeight || family !== fmt.fontFamily) {
+        fmt.fontFamily = family;
         fmt.fontWeight = weight;
         fmt.bold = weight >= 600;
         fmtBoldBtn.classList.toggle("active", fmt.bold);
         if (activeTab === "weight") renderFormatSubrow();
       }
+      fmt.italic = computed.fontStyle === "italic";
+      // Text decoration is painted by ancestors but isn't inherited in CSS.
+      let decoration = element;
+      while (decoration !== editor && !decoration.style.textDecorationLine && decoration.tagName !== "U") {
+        decoration = decoration.parentElement;
+      }
+      fmt.underline = decoration.tagName === "U" || decoration.style.textDecorationLine.includes("underline");
+      fmtItalicBtn.classList.toggle("active", fmt.italic);
+      fmtUnderlineBtn.classList.toggle("active", fmt.underline);
     }
   };
   document.addEventListener("selectionchange", saveSelection);
@@ -1770,7 +1876,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         btn.addEventListener("click", () => {
           fmt.fontFamily = fam;
           fmt.sourceFont = "";
-          applyStyleToSelection("fontFamily", fontFamilyCss(fam), { fontFamily: fam, sourceFont: "" });
+          applyStyleToSelection("fontFamily", fontFamilyCss(fam, null, styleOpts.addedText), { fontFamily: fam, sourceFont: "" });
           renderFormatSubrow();
         });
         formatSubrow.appendChild(btn);
@@ -2083,7 +2189,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     fmt.width = Math.min(1, Math.max(1, width) / page.width);
     fmt.height = Math.min(1, Math.max(1, box.height) / page.height);
     wrap.remove();
-    const applying = commit && !(styleOpts.originalPdfText && unchanged);
+    const applying = commit && !((styleOpts.originalPdfText || styleOpts.itemId) && unchanged);
     cleanup(applying);
     if (applying) onCommit(plain, { ...fmt, runs });
   };
@@ -2106,6 +2212,20 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editRedoBtn.onclick = () => document.execCommand("redo");
 
   editor.focus();
+  if (styleOpts.itemId) {
+    const selection = window.getSelection();
+    const point = styleOpts.caretPoint;
+    const position = point && document.caretPositionFromPoint?.(point.x, point.y);
+    const range = point && !position && document.caretRangeFromPoint?.(point.x, point.y);
+    const node = position?.offsetNode || range?.startContainer;
+    if (node && editor.contains(node)) {
+      selection.collapse(node, position?.offset ?? range.startOffset);
+    } else {
+      selection.selectAllChildren(editor);
+      selection.collapseToEnd();
+    }
+    saveSelection();
+  }
   editor.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -2317,7 +2437,7 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
   }
   for (const token of tokens) {
     if (token.text === "\n") { paint(false); continue; }
-    const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font, token.fontWeight || token.font_weight);
+    const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font, token.fontWeight || token.font_weight, fallback.addedText);
     ctx.font = font.css;
     const advance = ctx.measureText(token.text).width;
     if (maxWidthPx && line.length && token.text.trim() && width + advance > maxWidthPx) paint(true);
@@ -2334,6 +2454,7 @@ function textOperations(items) {
       .filter((it) => it.kind === "text")
       .map((it) => ({
         page_index: it.pageIndex,
+        auto_width: !it.widthLocked,
         x: it.x,
         y: it.y,
         width: it.width,
@@ -2412,6 +2533,7 @@ function syncTextPreview(canvas, pageIdx, items) {
   const file = state.file;
   const zoom = state.zoom;
   const rotation = state.rotations[pageIdx] || 0;
+  const blanks = pageIdx >= state.pdfDoc.numPages ? blankPages() : [];
   const preview = { key, controller: new AbortController() };
   const current = () => canvas.isConnected && file === state.file && textPreviews.get(canvas) === preview;
   textPreviews.set(canvas, preview);
@@ -2420,6 +2542,7 @@ function syncTextPreview(canvas, pageIdx, items) {
     let task;
     try {
       const blob = await requestEditedPdf(file, {
+        blank_pages: blanks,
         page_order: [pageIdx],
         image_changes: await images.changes(replacements, pageIdx),
         ...textOperations(edits),
@@ -2719,6 +2842,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         alignment: item.alignment,
         lineHeight: item.lineHeight,
         text: item.text,
+        addedText: true,
         fontSize: item.fontSize,
         fontFamily: item.fontFamily,
         fontWeight: item.fontWeight || (item.bold ? 700 : 400),
@@ -2919,6 +3043,24 @@ function findReplacedItemForLine(pageIdx, ln) {
   );
 }
 
+function editPlacedText(item, canvas, event) {
+  const addedText = item.kind === "text";
+  const key = addedText ? "text" : "newText";
+  state.selectedId = item.id;
+  const caretPoint = event && { x: event.clientX, y: event.clientY };
+  const style = { ...item, addedText, itemId: item.id, caretPoint };
+  spawnInlineTextarea(canvas.parentElement, item.x, item.y, item[key], item.fontSize, style, (val, fmt) => {
+    if (addedText && !val.trim()) {
+      deleteSelectedItem();
+      return;
+    }
+    pushHistory();
+    Object.assign(item, fmt, { [key]: val });
+    syncHistoryButtons();
+    drawOverlay(canvas, item.pageIndex);
+  }, deleteSelectedItem);
+}
+
 function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   let activeDraft = null;
   let dragTarget = null;
@@ -2936,78 +3078,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     };
   };
 
-  // In 'select' mode, textLayer sits on top for text selection, so listen on wrapper too
   wrapper.addEventListener("dblclick", (e) => {
-    if (state.tool !== "select" || images.picking()) return;
+    if (activeEditorSession || state.tool !== "select" || images.picking()) return;
     const { nx, ny } = normCoords(e);
     const hit = hitTest(pageIdx, nx, ny, canvas);
-    if (hit && hit.kind === "text") {
-      const styleObj = {
-        itemId: hit.id,
-        addedText: true,
-        alignment: hit.alignment,
-        lineHeight: hit.lineHeight,
-        color: hit.color,
-        bgColor: hit.bgColor || null,
-        fontFamily: hit.fontFamily || "sans",
-        fontWeight: hit.fontWeight || (hit.bold ? 700 : 400),
-        bold: !!hit.bold,
-        italic: !!hit.italic,
-        underline: !!hit.underline,
-        width: hit.width,
-        widthLocked: hit.widthLocked,
-        runs: hit.runs,
-      };
-      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.text, hit.fontSize, styleObj, (val, fmt) => {
-        pushHistory();
-        hit.text = val;
-        hit.alignment = fmt.alignment;
-        hit.runs = fmt.runs || [];
-        hit.fontSize = fmt.fontSize;
-        hit.fontFamily = fmt.fontFamily;
-        hit.fontWeight = fmt.fontWeight;
-        hit.bold = fmt.bold;
-        hit.italic = fmt.italic;
-        hit.underline = fmt.underline;
-        hit.color = fmt.color;
-        hit.bgColor = fmt.bgColor || null;
-        hit.width = fmt.width;
-        hit.height = fmt.height;
-        drawOverlay(canvas, pageIdx);
-      }, () => deleteSelectedItem());
-    } else if (hit && hit.kind === "textReplace") {
-      const styleObj = {
-        itemId: hit.id,
-        alignment: hit.alignment,
-        lineHeight: hit.lineHeight,
-        color: hit.color,
-        bgColor: hit.bgColor || null,
-        fontFamily: hit.fontFamily || "sans",
-        fontWeight: hit.fontWeight || (hit.bold ? 700 : 400),
-        bold: !!hit.bold,
-        italic: !!hit.italic,
-        underline: !!hit.underline,
-        width: hit.width,
-        widthLocked: hit.widthLocked,
-        runs: hit.runs,
-      };
-      spawnInlineTextarea(wrapper, hit.x, hit.y, hit.newText, hit.fontSize, styleObj, (val, fmt) => {
-        pushHistory();
-        hit.newText = val;
-        hit.alignment = fmt.alignment;
-        hit.runs = fmt.runs || [];
-        hit.fontSize = fmt.fontSize;
-        hit.fontFamily = fmt.fontFamily;
-        hit.fontWeight = fmt.fontWeight;
-        hit.bold = fmt.bold;
-        hit.italic = fmt.italic;
-        hit.underline = fmt.underline;
-        hit.color = fmt.color;
-        hit.bgColor = fmt.bgColor || null;
-        hit.width = fmt.width;
-        hit.height = fmt.height;
-        drawOverlay(canvas, pageIdx);
-      }, () => deleteSelectedItem());
+    if (isPlacedText(hit)) {
+      editPlacedText(hit, canvas, e);
     } else {
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
@@ -3521,50 +3597,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
     if (state.tool !== "editText") return;
     const { nx, ny } = normCoords(e);
-    const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
-    if (hitReplaced && hitReplaced.kind === "textReplace") {
-      state.selectedId = hitReplaced.id;
-      const styleObj = {
-        itemId: hitReplaced.id,
-        alignment: hitReplaced.alignment,
-        lineHeight: hitReplaced.lineHeight,
-        color: hitReplaced.color,
-        bgColor: hitReplaced.bgColor || null,
-        fontFamily: hitReplaced.fontFamily || "sans",
-        fontWeight: hitReplaced.fontWeight || (hitReplaced.bold ? 700 : 400),
-        bold: !!hitReplaced.bold,
-        italic: !!hitReplaced.italic,
-        underline: !!hitReplaced.underline,
-        width: hitReplaced.width,
-        widthLocked: hitReplaced.widthLocked,
-        runs: hitReplaced.runs,
-      };
-      spawnInlineTextarea(
-        wrapper,
-        hitReplaced.x,
-        hitReplaced.y,
-        hitReplaced.newText,
-        hitReplaced.fontSize,
-        styleObj,
-        (val, fmt) => {
-          pushHistory();
-          hitReplaced.newText = val;
-          hitReplaced.alignment = fmt.alignment;
-          hitReplaced.runs = fmt.runs || [];
-          hitReplaced.fontSize = fmt.fontSize;
-          hitReplaced.fontFamily = fmt.fontFamily;
-          hitReplaced.color = fmt.color;
-          hitReplaced.bgColor = fmt.bgColor || null;
-          hitReplaced.fontWeight = fmt.fontWeight;
-          hitReplaced.bold = fmt.bold;
-          hitReplaced.italic = fmt.italic;
-          hitReplaced.underline = fmt.underline;
-          hitReplaced.width = fmt.width;
-          hitReplaced.height = fmt.height;
-          drawOverlay(canvas, pageIdx);
-        },
-        () => deleteSelectedItem(),
-      );
+    const hit = hitTest(pageIdx, nx, ny, canvas);
+    if (isPlacedText(hit)) {
+      editPlacedText(hit, canvas, e);
       return;
     }
 
@@ -3628,7 +3663,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       if (!e.isPrimary || e.button !== 0) return;
       const hit = hitTest(pageIdx, nx, ny, canvas);
       if (isTextHighlight(hit)) return;
-      beginTextMove(e, nx, ny, hit?.kind === "textReplace" ? hit : null);
+      beginTextMove(e, nx, ny, isPlacedText(hit) ? hit : null);
       return;
     }
 
@@ -3719,7 +3754,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
 
     if (state.tool === "crop") {
-      activeDraft = { kind: "crop", x: nx, y: ny, width: 0, height: 0 };
+      activeDraft = { kind: "crop", x: nx, y: ny, width: 0, height: 0, before: historySnapshot() };
     }
   });
 
@@ -3749,11 +3784,11 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       wrapper.style.setProperty("--hover-cursor", cursor);
     }
     if (state.tool === "editText") {
-      const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
+      const hit = hitTest(pageIdx, nx, ny, canvas);
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
-      const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
+      const found = !isPlacedText(hit) && findExistingTextLine(pageIdx, nx, ny, touchPad);
       const nextKey = found ? `${pageIdx}:${found.index}` : null;
-      wrapper.style.setProperty("--hover-cursor", hitReplaced?.kind === "textReplace" || found ? "text" : "");
+      wrapper.style.setProperty("--hover-cursor", isPlacedText(hit) || found ? "text" : "");
       if (nextKey !== state.hoveredLineKey) {
         state.hoveredLineKey = nextKey;
         drawOverlay(canvas, pageIdx);
@@ -3856,6 +3891,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
     if (activeDraft.kind === "crop") {
       const norm = normalizeRect(activeDraft);
+      pushHistory(activeDraft.before);
       if (norm.width > 0.05 && norm.height > 0.05) {
         state.crops[pageIdx] = norm;
         showToast("Crop region set for this page");
@@ -3911,7 +3947,7 @@ function normalizeRect(r) {
 }
 
 // Search (Ctrl+F)
-function runSearch(query) {
+function runSearch(query, navigate = true) {
   const q = query.trim().toLowerCase();
   state.searchMatches = [];
   state.activeSearchIdx = -1;
@@ -3936,7 +3972,7 @@ function runSearch(query) {
   }
   if (state.searchMatches.length > 0) {
     state.activeSearchIdx = 0;
-    scrollToSearchMatch(0);
+    if (navigate) scrollToSearchMatch(0);
   }
   searchCount.textContent = `${state.searchMatches.length} matches`;
   redrawAllOverlays();
@@ -4285,7 +4321,7 @@ async function exportPdf(coverIds) {
 
   try {
     const pages = [];
-    for (let i = 0; i < state.pdfDoc.numPages; i++) {
+    for (let i = 0; i < state.pages.length; i++) {
       const rot = state.rotations[i] || 0;
       const del = state.deleted.has(i);
       const crop = state.crops[i] || null;
@@ -4294,11 +4330,13 @@ async function exportPdf(coverIds) {
       }
     }
 
+    const items = state.items.filter(it => !state.deleted.has(it.pageIndex));
     const payload = {
+      blank_pages: blankPages(),
       page_order: state.pageOrder,
       pages,
-      ...textOperations(state.items),
-      text_markups: state.items
+      ...textOperations(items),
+      text_markups: items
         .filter((it) => it.kind === "markup")
         .map((it) => ({
           page_index: it.pageIndex,
@@ -4308,7 +4346,7 @@ async function exportPdf(coverIds) {
           color: it.color,
           opacity: it.opacity ?? 0.6,
         })),
-      draws: state.items
+      draws: items
         .filter((it) => it.kind === "draw")
         .map((it) => ({
           page_index: it.pageIndex,
@@ -4320,7 +4358,7 @@ async function exportPdf(coverIds) {
           opacity: it.opacity ?? 1.0,
           is_highlight: it.isHighlight,
         })),
-      shapes: state.items
+      shapes: items
         .filter((it) => it.kind === "shape")
         .map((it) => ({
           page_index: it.pageIndex,
@@ -4337,7 +4375,7 @@ async function exportPdf(coverIds) {
           opacity: it.opacity ?? 1.0,
         })),
       ...await images.operations(),
-      redactions: state.items
+      redactions: items
         .filter(it => it.kind === "redact" && coverIds.has(it.id))
         .map(it => ({
           page_index: it.pageIndex,
