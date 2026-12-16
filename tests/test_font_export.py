@@ -62,6 +62,46 @@ def test_unchanged_save_is_byte_identical():
     assert apply_edits(raw, EditRequest(page_order=[0])) == raw
 
 
+def test_added_text_retains_run_weights_families_and_italics():
+    styles = [
+        ("Light", "sans", 350, False),
+        ("Medium", "sans", 550, False),
+        ("Title", "serif", 850, True),
+        ("Code", "mono", 650, True),
+    ]
+    runs = [dict(text=text + " ", font_family=family, font_weight=weight, italic=italic)
+            for text, family, weight, italic in styles]
+    edit = dict(page_index=0, x=.1, y=.65, width=.8, height=.2,
+                text="".join(run["text"] for run in runs), runs=runs)
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[edit]))
+    lines = extract_text_lines(saved)["pages"][0]["lines"]
+    assert lines[0]["text"] == "AB"
+    assert [(r["text"].strip(), r["font_family"], r["font_weight"], r["italic"])
+            for r in lines[1]["runs"] if r["text"].strip()] == styles
+
+
+def test_added_text_wraps_only_at_explicit_width_or_page_edge():
+    edit = dict(page_index=0, x=.1, y=.6, width=.22, height=.35, text="New title",
+                font_size=16, font_family="serif", font_weight=850, italic=True)
+    for auto, expected in [(True, "New title"), (False, "New\ntitle")]:
+        saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[dict(edit, auto_width=auto)]))
+        line = extract_text_lines(saved)["pages"][0]["lines"][-1]
+        assert line["text"] == expected
+        assert line["font_weight"] == 850
+        assert line["italic"]
+
+
+def test_added_bengali_uses_styled_bengali_face():
+    edit = dict(page_index=0, x=.1, y=.65, width=.8, height=.2,
+                text="বাংলা", font_size=16, font_weight=650, italic=True)
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[edit]))
+    line = extract_text_lines(saved)["pages"][0]["lines"][-1]
+    assert line["text"] == "বাংলা"
+    assert line["font_weight"] == 650
+    assert line["italic"]
+    assert "BengaliSans" in line["runs"][0]["source_font"]
+
+
 @pytest.mark.parametrize("name", ["helv", "tibi", "cobo"])
 def test_standard_font_keeps_face_and_baseline(name):
     raw = _make_pdf(name)
