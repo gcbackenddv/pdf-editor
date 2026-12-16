@@ -82,6 +82,13 @@ class ShapeOp(BaseModel):
         return self
 
 
+class ImageChange(BaseModel):
+    """Replace one painted image, or remove it when no pixels are supplied."""
+    data_url: str | None = None
+    page_index: int = Field(ge=0)
+    image_index: int = Field(ge=0)
+
+
 class ImageOp(BaseModel):
     angle: float = Field(default=0, ge=0, le=360)
     rotation: Literal[0, 90, 180, 270] = 0
@@ -137,6 +144,7 @@ class TextMarkupOp(BaseModel):
 
 
 class CleanPageRequest(BaseModel):
+    remove_images: set[int] = Field(default_factory=set)
     page_index: int = Field(ge=0)
     rotation_delta: int = 0
     scale: float = Field(gt=0.1, le=8.0, default=1.35)
@@ -151,5 +159,6 @@ class EditRequest(BaseModel):
     text_markups: list[TextMarkupOp] = Field(default_factory=list)
     draws: list[DrawOp] = Field(default_factory=list)
     shapes: list[ShapeOp] = Field(default_factory=list)
+    image_changes: list[ImageChange] = Field(default_factory=list)
     images: list[ImageOp] = Field(default_factory=list)
     redactions: list[RedactOp] = Field(default_factory=list)
