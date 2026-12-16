@@ -1024,7 +1024,7 @@ textSelectionMenu.addEventListener("click", (e) => {
     const runs = selectedPdfRuns(lines, selData.text);
     const source = runs[0] || lines[0];
     const estFontSize = source?.font_size || Math.max(10, Math.round((first.height * 600) * 0.72));
-    const style = { ...source, lineHeight: lines[0]?.line_height, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX,
+    const style = { ...source, lineHeight: lines[0]?.line_height, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX, height: maxY - minY,
       runs: runs.length ? runs : [{ ...source, text: selData.text }] };
 
     spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, style, (val, fmt) => {
@@ -1789,6 +1789,11 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   fmtUnderlineBtn.addEventListener("click", onUnderline);
   fmtColorInput.addEventListener("input", onColorInput);
 
+  const pageIdx = Number(wrapper.dataset.page);
+  const overlay = wrapper.querySelector(".overlay-canvas");
+  const sourceMask = styleOpts.originalPdfText
+    ? maskOriginalText(wrapper, pageIdx, { x: normX, y: normY, width: styleOpts.width, height: styleOpts.height })
+    : null;
   wrap.appendChild(editor);
   wrapper.appendChild(wrap);
   wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -1810,7 +1815,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   };
   document.addEventListener("pointerdown", onOutsidePointerDown, true);
 
-  const cleanup = () => {
+  const cleanup = (applying = false) => {
     document.removeEventListener("pointerdown", onOutsidePointerDown, true);
     document.removeEventListener("selectionchange", saveSelection);
     textFormatDock.removeEventListener("pointerdown", keepEditorSelection);
@@ -1833,6 +1838,20 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     toolsBar.classList.remove("editing-text");
     if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
     activeEditorSession = null;
+    wrapper.classList.remove("editing-item");
+    if (sourceMask) {
+      const pdf = wrapper.querySelector(".pdf-canvas");
+      const render = cleanRenders.get(pdf);
+      if (applying && render) {
+        // Keep a fast commit from briefly exposing the original while loading.
+        const remove = () => sourceMask.remove();
+        render.image.then(remove, remove);
+      } else {
+        sourceMask.remove();
+        cleanRenders.delete(pdf);
+      }
+    }
+    if (styleOpts.itemId) drawOverlay(overlay, pageIdx);
   };
 
   const finish = (commit) => {
@@ -1846,11 +1865,17 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     fmt.width = Math.min(1, Math.max(1, box.width) / page.width);
     fmt.height = Math.min(1, Math.max(1, box.height) / page.height);
     wrap.remove();
-    cleanup();
-    if (commit && !(styleOpts.originalPdfText && unchanged)) onCommit(plain, { ...fmt, runs });
+    const applying = commit && !(styleOpts.originalPdfText && unchanged);
+    cleanup(applying);
+    if (applying) onCommit(plain, { ...fmt, runs });
   };
 
-  activeEditorSession = { commit: () => finish(true), cancel: () => finish(false) };
+  activeEditorSession = { pageIdx, itemId: styleOpts.itemId, commit: () => finish(true), cancel: () => finish(false) };
+  if (styleOpts.itemId) wrapper.classList.add("editing-item");
+  if (styleOpts.itemId || sourceMask) {
+    state.hoveredLineKey = null;
+    drawOverlay(overlay, pageIdx);
+  }
 
   editDoneBtn.onclick = () => finish(true);
   editDeleteBtn.onclick = () => {
@@ -1889,59 +1914,101 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   });
 }
 
+// Reuse the same clean render when an inline edit is applied. A temporary
+// render must never overwrite the page if the user cancels the edit.
+const cleanRenders = new WeakMap();
+
+function cleanPageImage(pdfCanvas, pageIdx, sourceRect = null) {
+  const rects = state.items
+    .filter(it => it.kind === "textReplace" && it.pageIndex === pageIdx)
+    .map(it => ({ x: it.origX, y: it.origY, width: it.origWidth, height: it.origHeight }));
+  if (sourceRect) rects.push(sourceRect);
+  const payload = JSON.stringify({
+    page_index: pageIdx,
+    rotation_delta: state.rotations[pageIdx] || 0,
+    scale: 1.35 * state.zoom * Math.min(window.devicePixelRatio || 1, 2.5),
+    rects,
+  });
+  const previous = cleanRenders.get(pdfCanvas);
+  if (previous?.payload === payload) return previous;
+  const fd = new FormData();
+  fd.append("file", state.file);
+  fd.append("payload", payload);
+  const image = fetch("/api/pdf/render-clean-page", { method: "POST", body: fd })
+    .then(async res => {
+      if (!res.ok) throw new Error("Clean background unavailable");
+      const url = URL.createObjectURL(await res.blob());
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        return img;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    });
+  const render = { payload, image, hasReplacements: rects.length > 0 };
+  cleanRenders.set(pdfCanvas, render);
+  return render;
+}
+
+function maskOriginalText(wrapper, pageIdx, rect) {
+  // Keep the mask independent of the editor, which shrinks while typing.
+  const pdf = wrapper.querySelector(".pdf-canvas");
+  const x = Math.max(0, Math.floor(rect.x * pdf.width) - 1);
+  const y = Math.max(0, Math.floor(rect.y * pdf.height) - 1);
+  const mask = document.createElement("canvas");
+  mask.className = "inline-source-mask";
+  mask.width = Math.min(pdf.width, Math.ceil((rect.x + rect.width) * pdf.width) + 1) - x;
+  mask.height = Math.min(pdf.height, Math.ceil((rect.y + rect.height) * pdf.height) + 1) - y;
+  Object.assign(mask.style, {
+    left: x / pdf.width * 100 + "%", top: y / pdf.height * 100 + "%",
+    width: mask.width / pdf.width * 100 + "%", height: mask.height / pdf.height * 100 + "%",
+  });
+  const ctx = mask.getContext("2d");
+  // Hide the entire source immediately, even on a slow connection.
+  ctx.drawImage(pdf, x, y, 1, 1, 0, 0, mask.width, mask.height);
+  wrapper.appendChild(mask);
+  const render = cleanPageImage(pdf, pageIdx, rect);
+  render.image.then(img => {
+    if (mask.isConnected) ctx.drawImage(img, -x, -y, pdf.width, pdf.height);
+  }).catch(() => {
+    if (cleanRenders.get(pdf) === render) cleanRenders.delete(pdf);
+  });
+  return mask;
+}
+
+const backgroundRequests = new WeakMap();
+
 async function refreshCleanPageBackground(pageIdx) {
   if (!state.file) return;
   const wrapper = document.querySelector(`.page-wrapper[data-page="${pageIdx}"]`);
   const pdfCanvas = wrapper?.querySelector(".pdf-canvas");
   if (!pdfCanvas) return;
 
-  const rects = state.items
-    .filter((it) => it.kind === "textReplace" && it.pageIndex === pageIdx)
-    .map((it) => ({
-      x: it.origX,
-      y: it.origY,
-      width: it.origWidth,
-      height: it.origHeight,
-    }));
-
+  const render = cleanPageImage(pdfCanvas, pageIdx);
+  backgroundRequests.set(pdfCanvas, render);
   try {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    const fd = new FormData();
-    fd.append("file", state.file);
-    fd.append(
-      "payload",
-      JSON.stringify({
-        page_index: pageIdx,
-        rotation_delta: state.rotations[pageIdx] || 0,
-        scale: 1.35 * state.zoom * dpr,
-        rects,
-      }),
-    );
-    const res = await fetch("/api/pdf/render-clean-page", { method: "POST", body: fd });
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      const ctx = pdfCanvas.getContext("2d");
-      ctx.clearRect(0, 0, pdfCanvas.width, pdfCanvas.height);
-      ctx.drawImage(img, 0, 0, pdfCanvas.width, pdfCanvas.height);
-      URL.revokeObjectURL(url);
-      if (rects.length > 0) state.cleanBgPages.add(pageIdx);
-      else state.cleanBgPages.delete(pageIdx);
-      const overlay = wrapper.querySelector(".overlay-canvas");
-      if (overlay) drawOverlay(overlay, pageIdx);
-    };
-    img.src = url;
+    const img = await render.image;
+    if (!pdfCanvas.isConnected || backgroundRequests.get(pdfCanvas) !== render) return;
+    const ctx = pdfCanvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, pdfCanvas.width, pdfCanvas.height);
+    if (render.hasReplacements) state.cleanBgPages.add(pageIdx);
+    else state.cleanBgPages.delete(pageIdx);
+    drawOverlay(wrapper.querySelector(".overlay-canvas"), pageIdx);
   } catch {
-    // Non-fatal
+    // The exported page preview can still render the replacement.
+  } finally {
+    if (cleanRenders.get(pdfCanvas) === render) cleanRenders.delete(pdfCanvas);
+    if (backgroundRequests.get(pdfCanvas) === render) backgroundRequests.delete(pdfCanvas);
   }
 }
 
 function refreshAllDirtyPages() {
   for (const pageIdx of visiblePages()) {
     const hasReplace = state.items.some((it) => it.kind === "textReplace" && it.pageIndex === pageIdx);
-    if (hasReplace || state.cleanBgPages.has(pageIdx)) {
+    const pdf = document.querySelector(`.page-wrapper[data-page="${pageIdx}"] .pdf-canvas`);
+    if (hasReplace || state.cleanBgPages.has(pageIdx) || backgroundRequests.has(pdf)) {
       refreshCleanPageBackground(pageIdx);
     }
   }
@@ -2179,7 +2246,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   });
 
   // Highlight only the currently hovered untouched text line in editText mode
-  if (state.tool === "editText") {
+  if (state.tool === "editText" && activeEditorSession?.pageIdx !== pageIdx) {
     const lines = state.textLinesByPage[pageIdx] || [];
     lines.forEach((ln, idx) => {
       if (findReplacedItemForLine(pageIdx, ln)) return;
@@ -2233,8 +2300,10 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       });
     }
   }
-  const pageItems = state.items.filter((it) => it.pageIndex === pageIdx);
-  const hasTextPreview = syncTextPreview(canvas, pageIdx, pageItems);
+  const editingId = activeEditorSession?.itemId;
+  const pageItems = state.items.filter(it => it.pageIndex === pageIdx && it.id !== editingId);
+  const hasTextPreview = !canvas.parentElement.classList.contains("editing-item")
+    && syncTextPreview(canvas, pageIdx, pageItems);
   const textLayer = canvas.parentElement.querySelector(".text-layer");
   if (textLayer && window.matchMedia("(any-pointer: coarse)").matches) {
     const targets = new Map(Array.from(textLayer.querySelectorAll(".item-touch-target"), el => [el.dataset.id, el]));
@@ -2650,6 +2719,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const hit = hitTest(pageIdx, nx, ny, canvas);
     if (hit && hit.kind === "text") {
       const styleObj = {
+        itemId: hit.id,
         alignment: hit.alignment,
         lineHeight: hit.lineHeight,
         color: hit.color,
@@ -2682,6 +2752,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
       }, () => deleteSelectedItem());
     } else if (hit && hit.kind === "textReplace") {
       const styleObj = {
+        itemId: hit.id,
         alignment: hit.alignment,
         lineHeight: hit.lineHeight,
         color: hit.color,
@@ -2724,6 +2795,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
           bold: !!ln.bold,
           italic: !!ln.italic,
           width: ln.width,
+          height: ln.height,
           lineHeight: ln.line_height,
           runs: ln.runs || [],
         };
@@ -3158,6 +3230,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     if (hitReplaced && hitReplaced.kind === "textReplace") {
       state.selectedId = hitReplaced.id;
       const styleObj = {
+        itemId: hitReplaced.id,
         alignment: hitReplaced.alignment,
         lineHeight: hitReplaced.lineHeight,
         color: hitReplaced.color,
@@ -3211,8 +3284,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
         bold: !!ln.bold,
         italic: !!ln.italic,
         width: ln.width,
+        height: ln.height,
         lineHeight: ln.line_height,
-          runs: ln.runs || [],
+        runs: ln.runs || [],
       };
       spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
         pushHistory();
