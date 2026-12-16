@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=45" />
+  <link rel="stylesheet" href="/styles.css?v=46" />
 </head>
 <body>
   <div class="app-shell">
@@ -137,6 +137,48 @@
       </div>
     </template>
 
+    <div id="image-tools" role="toolbar" aria-label="Image tools" class="hidden">
+      <div class="image-actions">
+        <button data-image="add">+ Add image</button>
+        <button data-image="next" title="Select the next image on this page">Next image</button>
+        <span id="image-hint">Select a picture on the page</span>
+        <div id="image-options" class="hidden">
+          <button data-image="replace">Replace</button>
+          <button data-image="crop">Crop</button>
+          <button data-image="rotate">Rotate 90°</button>
+          <button data-image="flipX" title="Flip horizontally">Flip H</button>
+          <button data-image="flipY" title="Flip vertically">Flip V</button>
+          <button data-image="lock" aria-pressed="true">Lock ratio</button>
+          <label>Opacity <input id="image-opacity" type="range" min="5" max="100" value="100">
+            <output for="image-opacity">100%</output>
+          </label>
+          <button data-image="duplicate">Duplicate</button>
+          <button data-image="copy">Copy to pages</button>
+          <button data-image="download">Download PNG</button>
+          <button data-image="reset">Restore original</button>
+          <button data-image="delete">Delete</button>
+        </div>
+      </div>
+      <button data-image="done">Done</button>
+    </div>
+    <dialog id="image-crop" aria-labelledby="image-crop-title">
+      <form method="dialog">
+        <h2 id="image-crop-title">Crop image</h2>
+        <canvas id="image-crop-preview"></canvas>
+        <div class="crop-sliders">
+          <label>Left <input name="left" type="range" min="0" max="95"></label>
+          <label>Right <input name="right" type="range" min="0" max="95"></label>
+          <label>Top <input name="top" type="range" min="0" max="95"></label>
+          <label>Bottom <input name="bottom" type="range" min="0" max="95"></label>
+        </div>
+        <div class="crop-actions">
+          <button type="button" id="image-crop-reset">Reset</button>
+          <button value="cancel">Cancel</button>
+          <button value="apply">Apply crop</button>
+        </div>
+      </form>
+    </dialog>
+
     <div id="cover-tools" class="hidden" role="toolbar" aria-label="Whiteout and Redact">
       <button id="cover-search">Find &amp; redact</button>
       <button id="cover-sample">Pick page color</button>
@@ -244,7 +286,7 @@
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3 6 10H3z"/><rect x="12" y="11" width="9" height="9" rx="1.2"/></svg>
         <span class="dock-label">Shapes</span>
       </button>
-      <button class="dock-btn" data-tool="image" title="Insert Image">
+      <button class="dock-btn" data-tool="image" title="Add or edit images" aria-controls="image-tools">
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.4"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>
         <span class="dock-label">Image</span>
       </button>
@@ -337,6 +379,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=55"></script>
+  <script type="module" src="/app.js?v=56"></script>
 </body>
 </html>
