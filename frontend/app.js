@@ -155,6 +155,10 @@ for (const palette of palettes) {
   }
 }
 
+function isTextHighlight(item) {
+  return item?.kind === "markup" && item.markupKind === "highlight";
+}
+
 function hasCornerControls(item) {
   return ["image", "shape", "redact", "draw"].includes(item?.kind)
     || (item?.kind === "markup" && ["highlight", "underline"].includes(item.markupKind));
@@ -455,6 +459,7 @@ function updateLayerInteractivity() {
   document.querySelectorAll(".text-layer").forEach((tl) => {
     tl.classList.toggle("interactive", ["select", "highlight"].includes(state.tool) && !isPan);
     tl.classList.toggle("highlighting", state.tool === "highlight" && !isPan);
+    tl.classList.remove("over-highlight");
   });
   document.querySelectorAll(".overlay-canvas").forEach((oc) => {
     // Lock touch-action in editText/drawing modes so finger drag moves text instead of scrolling
@@ -2472,6 +2477,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     frame.hidden = selected?.pageIndex !== pageIdx || state.spacePanning;
     if (!frame.hidden) {
       frame.querySelector('[data-action="resize"]').classList.toggle("hidden", selected.kind === "markup");
+      frame.querySelector('[data-action="rotate"]').classList.toggle("hidden", isTextHighlight(selected));
       const editButton = frame.querySelector('[data-action="edit"]');
       editButton.title = selected.signMark ? `Edit ${selected.signMark.name}` : { image: "Replace image", shape: "Edit shape" }[selected.kind] || "Edit color";
       editButton.setAttribute("aria-label", editButton.title);
@@ -3086,7 +3092,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
   rotateHandle.addEventListener("pointerdown", event => {
     const item = selectedPaintItem();
-    if (event.button !== 0 || !item || rotationDrag) return;
+    if (event.button !== 0 || !item || isTextHighlight(item) || rotationDrag) return;
     const origin = rotationOrigin(item, canvas.getBoundingClientRect());
     rotationDrag = { ...origin, pointer: event.pointerId, x: event.clientX, y: event.clientY,
       bearing: Math.atan2(event.clientY - origin.cy, event.clientX - origin.cx), moved: false };
@@ -3114,7 +3120,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   rotateHandle.addEventListener("click", event => {
     if (event.detail && (suppressRotateClick || rotationDrag?.moved)) return;
     const item = selectedPaintItem();
-    if (!item) return;
+    if (!item || isTextHighlight(item)) return;
     pushHistory();
     rotateBy(rotationOrigin(item, canvas.getBoundingClientRect()), 90);
   });
@@ -3415,6 +3421,14 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     const touchId = e.pointerType === "touch" && e.target.closest(".item-touch-target")?.dataset.id;
     const selectedItem = state.items.find(it => it.id === state.selectedId && it.pageIndex === pageIdx);
     const hit = touchId ? state.items.find(it => it.id === touchId) : hitTest(pageIdx, nx, ny, canvas);
+    // Select for formatting or deletion without starting either drag path.
+    if (isTextHighlight(hit)) {
+      e.preventDefault();
+      state.selectedId = hit.id;
+      syncHistoryButtons();
+      redrawAllOverlays();
+      return;
+    }
     if (images.picking() && hit?.kind !== "image") {
       state.selectedId = null;
       syncHistoryButtons();
@@ -3581,6 +3595,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       // Keep taps available to the inline editor until a drag actually starts.
       if (!e.isPrimary || e.button !== 0) return;
       const hit = hitTest(pageIdx, nx, ny, canvas);
+      if (isTextHighlight(hit)) return;
       beginTextMove(e, nx, ny, hit?.kind === "textReplace" ? hit : null);
       return;
     }
@@ -3684,6 +3699,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
     if (state.tool === "select" && !dragTarget && e.pointerType === "mouse") {
       const hit = hitTest(pageIdx, nx, ny, canvas);
+      textLayerDiv.classList.toggle("over-highlight", isTextHighlight(hit));
       textLayerDiv.style.cursor = hit?.kind === "image" ? "grab" : "";
     }
     if (state.tool === "editText") {
@@ -3691,7 +3707,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       const nextKey = found ? `${pageIdx}:${found.index}` : null;
-      canvas.style.cursor = (hitReplaced?.kind === "textReplace" || found) ? "grab" : "default";
+      canvas.style.cursor = isTextHighlight(hitReplaced) ? "text"
+        : (hitReplaced?.kind === "textReplace" || found) ? "grab" : "default";
       if (nextKey !== state.hoveredLineKey) {
         state.hoveredLineKey = nextKey;
         drawOverlay(canvas, pageIdx);
