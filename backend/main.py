@@ -5,6 +5,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from backend.pdf_images import extract_image_png
 from backend.models import CleanPageRequest, EditRequest
 from backend.pdf_service import apply_edits, find_redaction_matches, extract_text_lines, inspect_pdf, render_clean_page_png
 
@@ -56,6 +57,19 @@ def redaction_matches(file: UploadFile = File(...), query: str = Form(..., min_l
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/pdf/image")
+def pdf_image(
+    file: UploadFile = File(...),
+    page_index: int = Form(..., ge=0),
+    image_index: int = Form(..., ge=0),
+) -> Response:
+    try:
+        image = extract_image_png(file.file.read(), page_index, image_index)
+        return Response(content=image, media_type="image/png")
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/pdf/render-clean-page")
 def pdf_render_clean_page(
     file: UploadFile = File(...),
@@ -74,6 +88,7 @@ def pdf_render_clean_page(
             raw,
             page_index=req.page_index,
             rects=req.rects,
+            image_indexes=req.remove_images,
             rotation_delta=req.rotation_delta,
             scale=req.scale,
         )
