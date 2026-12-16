@@ -347,6 +347,11 @@ html, body {
   cursor: grab;
 }
 
+.canvas-viewport.dragging-page,
+.canvas-viewport.dragging-page .page-wrapper {
+  cursor: grabbing;
+}
+
 /* Local file picker */
 .canvas-viewport:has(.empty-state:not(.hidden)) {
   padding: 16px;
@@ -437,6 +442,7 @@ html, body {
 .page-wrapper {
   flex: none;
   position: relative;
+  cursor: var(--hover-cursor, var(--tool-cursor, default));
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
   background: #fff;
   line-height: 0;
@@ -498,26 +504,19 @@ html, body {
   white-space: pre;
   color: transparent;
   transform-origin: 0% 0%;
-  cursor: text;
   line-height: 1;
 }
 
 .text-layer.interactive:not(.highlighting) span {
-  cursor: grab;
+  cursor: var(--hover-cursor, grab);
   touch-action: pinch-zoom;
 }
 
-.text-layer.interactive.over-highlight,
-.text-layer.interactive.over-highlight span {
-  cursor: pointer;
+.page-wrapper.moving-item {
+  --hover-cursor: grabbing !important;
 }
 
-.page-wrapper.moving-pdf-text .text-layer,
-.page-wrapper.moving-pdf-text canvas.overlay-canvas {
-  cursor: grabbing !important;
-}
-
-.text-layer.highlighting { touch-action: none; cursor: text; }
+.text-layer.highlighting { touch-action: none; }
 .text-layer.highlighting span { touch-action: none; }
 
 .text-layer span::selection {
@@ -531,6 +530,7 @@ html, body {
 }
 
 .inline-page-textarea {
+  cursor: text;
   background: rgba(255, 255, 255, 0.92);
   outline: 1px solid var(--blue);
   min-width: 1ch;
