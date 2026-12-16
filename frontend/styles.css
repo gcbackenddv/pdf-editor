@@ -1308,3 +1308,69 @@ html, body {
 @media (max-width: 800px) {
   .highlight-options #shape-done { top: 0; height: 30px; }
 }
+
+/* Contextual image controls keep the PDF visible on narrow screens. */
+#image-tools, .image-actions, #image-options, #image-tools label, .crop-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#image-tools {
+  flex: none;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 5px 8px;
+  justify-content: center;
+  font-size: 13px;
+}
+.image-actions { overflow-x: auto; scrollbar-width: thin; }
+.image-actions > *, #image-options > * { flex: none; white-space: nowrap; }
+#image-tools button, #image-crop button {
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+#image-options { order: -1; }
+#image-tools button:hover, #image-tools button[aria-pressed=true] {
+  background: var(--primary-soft); color: var(--primary);
+}
+#image-tools [data-image="done"], #image-crop button[value="apply"] {
+  background: var(--primary); color: white;
+}
+#image-tools [data-image="delete"] { color: var(--primary); }
+#image-tools input { width: 88px; accent-color: var(--primary); }
+#image-tools output { min-width: 36px; }
+#image-hint { color: var(--muted); }
+#image-crop {
+  width: min(460px, 94vw); max-height: 92dvh; padding: 18px;
+  border: 0; border-radius: 16px; color: var(--text);
+}
+#image-crop::backdrop { background: rgb(0 0 0 / 55%); }
+#image-crop h2 { font-size: 18px; margin: 0 0 12px; }
+#image-crop-preview { display: block; max-width: 100%; max-height: 40dvh; margin: auto; background: #eee; }
+.crop-sliders { display: grid; gap: 10px; margin: 14px 0; }
+.crop-sliders label { display: grid; grid-template-columns: 58px 1fr; font-size: 14px; }
+.crop-sliders input { width: 100%; min-width: 0; accent-color: var(--primary); }
+.crop-actions { justify-content: end; }
+#image-crop-reset { margin-right: auto; }
+@media (max-width: 900px) {
+  #image-tools { padding-inline: 5px; }
+  #image-tools button { min-height: 40px; }
+  .app-shell:has(#image-tools:not(.hidden)) .bottom-dock { display: none; }
+  #image-tools { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 900px) and (min-height: 540px) {
+  #image-options {
+    display: grid;
+    grid-template-rows: repeat(2, 40px);
+    grid-auto-flow: column;
+    gap: 4px;
+  }
+  #image-options label { grid-row: span 2; flex-direction: column; }
+  #image-options button { padding-inline: 8px; }
+}
