@@ -9,7 +9,8 @@ import math
 import pymupdf as fitz
 
 from backend.embedded_fonts import complete_face, embedded_fonts, font_names, installed_face
-from backend.models import EditRequest
+from backend.editor_fonts import editor_face
+from backend.models import EditRequest, TextOp, TextRun
 from backend.pdf_images import change_images, image_placements
 from backend.type3_fonts import outline_faces
 
@@ -495,8 +496,28 @@ def _rich_text(edit, resources, embedded, outline_names, outlines, families, lin
                          f"font-style:{'italic' if run.italic else 'normal'}}}")
         return alias
 
+    def added_face(run, bengali):
+        family = run.font_family.title()
+        if bengali:
+            family = "BengaliSerif" if family == "Serif" else "BengaliSans"
+        weight = run.font_weight or (700 if run.bold else 400)
+        italic = run.italic
+        alias = f"Editor{family}{weight}" + ("Italic" if italic else "")
+        if alias not in faces:
+            data = editor_face(family, weight, italic)
+            archive.add(data, alias + ".ttf")
+            faces[alias] = fitz.Font(fontbuffer=data)
+            rules.append(f"@font-face {{font-family:{alias};src:url({alias}.ttf);"
+                         f"font-weight:{weight};font-style:{'italic' if italic else 'normal'}}}")
+        return alias
+
     pieces = []
     for run in runs:
+        if isinstance(edit, TextOp) and not run.source_font:
+            # Keep Bengali consonant clusters and joiners in one shaping run.
+            for bengali, chars in groupby(run.text, lambda c: "\u0980" <= c <= "\u09ff" or c in "\u200c\u200d"):
+                pieces.append((run, "".join(chars), added_face(run, bengali)))
+            continue
         alias = aliases.get(run.source_font)
         if (run.source_font or "").startswith("Type3 ("):
             alias = outline_names.get(run.source_font)
@@ -627,10 +648,16 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         page_count = len(doc)
 
         if (req.page_order is None or req.page_order == list(range(page_count))) and not any(
-            (req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
+            (req.blank_pages, req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
              req.shapes, req.images, req.image_changes, req.redactions)
         ):
             return pdf_bytes
+
+        # Keep source page indices stable for every edit. Apply the requested
+        # display order only after the new pages have received their content.
+        for blank in req.blank_pages:
+            doc.new_page(width=blank.width, height=blank.height)
+        page_count = len(doc)
 
         changes: dict[int, dict[int, bytes | None]] = {}
         for change in req.image_changes:
@@ -880,6 +907,15 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
             if t.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(t.bg_color), fill_opacity=t.opacity)
+            # Match the inline editor's fit-content box. A measured browser
+            # width can be slightly narrower than the same line in MuPDF.
+            if t.auto_width and t.alignment == "left":
+                rect.x1 = page.rect.x1
+            if not t.runs and t.font_weight is not None:
+                run = TextRun(text=t.text, font_size=t.font_size, font_family=t.font_family,
+                              font_weight=t.font_weight, bold=t.bold, italic=t.italic,
+                              underline=t.underline, color=t.color, alpha=round(t.opacity * 255))
+                t = t.model_copy(update={"runs": [run]})
             if t.runs:
                 content, css, archive, _ = _rich_text(
                     t, source_fonts.get(t.page_index, ()), embedded, outline_names, outlines, families
