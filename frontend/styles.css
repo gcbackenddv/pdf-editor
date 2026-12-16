@@ -507,6 +507,11 @@ html, body {
   touch-action: pinch-zoom;
 }
 
+.text-layer.interactive.over-highlight,
+.text-layer.interactive.over-highlight span {
+  cursor: pointer;
+}
+
 .page-wrapper.moving-pdf-text .text-layer,
 .page-wrapper.moving-pdf-text canvas.overlay-canvas {
   cursor: grabbing !important;
