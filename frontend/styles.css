@@ -429,6 +429,16 @@ html, body {
   pointer-events: none;
 }
 
+.page-wrapper.editing-item canvas.text-preview {
+  visibility: hidden;
+}
+
+.inline-source-mask {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+
 .page-wrapper canvas.overlay-canvas {
   position: absolute;
   inset: 0;
