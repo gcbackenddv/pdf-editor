@@ -695,7 +695,8 @@ async function fetchTextBlocks(file) {
       const alias = "PdfFace" + uid() + index;
       try {
         const face = new FontFace(alias, "url(data:application/octet-stream;base64," + encoded + ")",
-          { weight: String(data.font_weights?.[name] || 400) });
+          { weight: String(data.font_weights?.[name] || 400),
+            style: /italic|oblique|slant/i.test(name) ? "italic" : "normal" });
         document.fonts.add(await face.load());
         fonts.set(name, alias);
       } catch { /* Use the original installed face or the family fallback. */ }
@@ -1107,7 +1108,12 @@ function fontFamilyCss(family, sourceFont) {
     const names = [documentFonts.get(sourceFont), fallback].filter(Boolean);
     return [...names.map(name => JSON.stringify(name)), fontFamilyCss(family)].join(", ");
   }
-  if (sourceFont) return JSON.stringify(documentFonts.get(sourceFont) || sourceFont) + ", " + fontFamilyCss(family);
+  if (sourceFont) {
+    // A PDF subset may be missing newly typed characters. Try the installed
+    // face before falling back to the generic family, as the exporter does.
+    const names = [documentFonts.get(sourceFont), sourceFont].filter(Boolean);
+    return [...names.map(name => JSON.stringify(name)), fontFamilyCss(family)].join(", ");
+  }
   if (family === "serif") return "'Times New Roman', Georgia, serif";
   if (family === "mono") return "'Courier New', Consolas, monospace";
   return "Helvetica, Arial, sans-serif";
@@ -2035,6 +2041,126 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
   paint(false);
 }
 
+function textOperations(items) {
+  return {
+    texts: items
+      .filter((it) => it.kind === "text")
+      .map((it) => ({
+        page_index: it.pageIndex,
+        x: it.x,
+        y: it.y,
+        width: it.width,
+        height: it.height,
+        text: it.text,
+        runs: (it.runs || []).map(serializeRun),
+        alignment: it.alignment || "left",
+        font_size: it.fontSize,
+        font_family: it.fontFamily || "sans",
+        font_weight: it.fontWeight || (it.bold ? 700 : 400),
+        bold: !!it.bold,
+        italic: !!it.italic,
+        underline: !!it.underline,
+        color: it.color,
+        bg_color: it.bgColor || null,
+        opacity: it.opacity ?? 1.0,
+      })),
+    text_replacements: items
+      .filter((it) => it.kind === "textReplace")
+      .map((it) => ({
+        page_index: it.pageIndex,
+        orig_x: it.origX,
+        orig_y: it.origY,
+        orig_width: it.origWidth,
+        orig_height: it.origHeight,
+        x: it.x,
+        y: it.y,
+        width: it.width,
+        height: it.height,
+        new_text: it.newText,
+        line_height: it.lineHeight,
+        runs: (it.runs || []).map(serializeRun),
+        alignment: it.alignment || "left",
+        font_size: it.fontSize,
+        font_family: it.fontFamily || "sans",
+        font_weight: it.fontWeight || (it.bold ? 700 : 400),
+        bold: !!it.bold,
+        italic: !!it.italic,
+        underline: !!it.underline,
+        color: it.color,
+        bg_color: it.bgColor || null,
+      })),
+  };
+}
+
+async function requestEditedPdf(file, payload, signal) {
+  const formData = new FormData();
+  formData.append("file", file);
+  const operations = new Blob([JSON.stringify(payload)], { type: "application/json" });
+  formData.append("operations", operations, "operations.json");
+  const res = await fetch("/api/pdf/apply", { method: "POST", body: formData, signal });
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  return res.blob();
+}
+
+// While moving text, draw immediately with the browser. Once idle, show the
+// actual PDF text on this page using the same operations and fonts as Save.
+const textPreviews = new WeakMap();
+
+function syncTextPreview(canvas, pageIdx, items) {
+  const edits = items.filter(it => it.kind === "text" || it.kind === "textReplace");
+  const previous = textPreviews.get(canvas);
+  if (!edits.length && !previous) return false;
+  const key = JSON.stringify(edits);
+  if (previous?.key === key) return !!previous.layer;
+  if (previous) {
+    clearTimeout(previous.timer);
+    previous.controller.abort();
+    previous.layer?.remove();
+    textPreviews.delete(canvas);
+  }
+  if (!edits.length || !state.file) return false;
+
+  const file = state.file;
+  const zoom = state.zoom;
+  const rotation = state.rotations[pageIdx] || 0;
+  const preview = { key, controller: new AbortController() };
+  const current = () => canvas.isConnected && file === state.file && textPreviews.get(canvas) === preview;
+  textPreviews.set(canvas, preview);
+  preview.timer = setTimeout(async () => {
+    if (!current()) return;
+    let task;
+    try {
+      const blob = await requestEditedPdf(file, {
+        page_order: [pageIdx],
+        ...textOperations(edits),
+      }, preview.controller.signal);
+      if (!current()) return;
+      task = pdfjsLib.getDocument({ data: await blob.arrayBuffer() });
+      const doc = await task.promise;
+      if (!current()) return;
+      const page = await doc.getPage(1);
+      const dpr = Number(canvas.dataset.dpr || 1);
+      const viewport = page.getViewport({ scale: 1.35 * zoom * dpr, rotation: (page.rotate + rotation) % 360 });
+      const layer = document.createElement("canvas");
+      layer.className = "text-preview";
+      layer.width = canvas.width;
+      layer.height = canvas.height;
+      await page.render({ canvasContext: layer.getContext("2d"), viewport }).promise;
+      if (!current()) return;
+      preview.layer = layer;
+      canvas.before(layer);
+      drawOverlay(canvas, pageIdx);
+    } catch (error) {
+      if (current() && error.name !== "AbortError") {
+        showToast("PDF preview unavailable. Showing approximate text placement.");
+      }
+    } finally {
+      await task?.destroy();
+    }
+  }, 250);
+  return false;
+}
+
 function drawOverlay(canvas, pageIdx, previewItem = null) {
   const ctx = canvas.getContext("2d");
   const dpr = Number(canvas.dataset.dpr || 1);
@@ -2108,6 +2234,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     }
   }
   const pageItems = state.items.filter((it) => it.pageIndex === pageIdx);
+  const hasTextPreview = syncTextPreview(canvas, pageIdx, pageItems);
   const textLayer = canvas.parentElement.querySelector(".text-layer");
   if (textLayer && window.matchMedia("(any-pointer: coarse)").matches) {
     const targets = new Map(Array.from(textLayer.querySelectorAll(".item-touch-target"), el => [el.dataset.id, el]));
@@ -2181,7 +2308,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
           }
         }
       }
-    } else if (item.kind === "textReplace") {
+    } else if (item.kind === "textReplace" && !hasTextPreview) {
       ctx.globalAlpha = 1.0;
       if (item.newText.trim() || (item.runs && item.runs.length)) {
         if (item.bgColor) {
@@ -2274,7 +2401,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.strokeStyle = item.fillColor === "#ffffff" ? "#94a3b8" : "#ef4444";
       ctx.lineWidth = 1.5;
       ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
-    } else if (item.kind === "text") {
+    } else if (item.kind === "text" && !hasTextPreview) {
       if (item.bgColor) {
         ctx.fillStyle = item.bgColor;
         ctx.fillRect(item.x * w, item.y * h, item.width * w, item.height * h);
@@ -3830,52 +3957,7 @@ async function exportPdf(coverIds) {
     const payload = {
       page_order: state.pageOrder,
       pages,
-      texts: state.items
-        .filter((it) => it.kind === "text")
-        .map((it) => ({
-          page_index: it.pageIndex,
-          x: it.x,
-          y: it.y,
-          width: it.width,
-          height: it.height,
-          text: it.text,
-          runs: (it.runs || []).map(serializeRun),
-          alignment: it.alignment || "left",
-          font_size: it.fontSize,
-          font_family: it.fontFamily || "sans",
-          font_weight: it.fontWeight || (it.bold ? 700 : 400),
-          bold: !!it.bold,
-          italic: !!it.italic,
-          underline: !!it.underline,
-          color: it.color,
-          bg_color: it.bgColor || null,
-          opacity: it.opacity ?? 1.0,
-        })),
-      text_replacements: state.items
-        .filter((it) => it.kind === "textReplace")
-        .map((it) => ({
-          page_index: it.pageIndex,
-          orig_x: it.origX,
-          orig_y: it.origY,
-          orig_width: it.origWidth,
-          orig_height: it.origHeight,
-          x: it.x,
-          y: it.y,
-          width: it.width,
-          height: it.height,
-          new_text: it.newText,
-          line_height: it.lineHeight,
-          runs: (it.runs || []).map(serializeRun),
-          alignment: it.alignment || "left",
-          font_size: it.fontSize,
-          font_family: it.fontFamily || "sans",
-          font_weight: it.fontWeight || (it.bold ? 700 : 400),
-          bold: !!it.bold,
-          italic: !!it.italic,
-          underline: !!it.underline,
-          color: it.color,
-          bg_color: it.bgColor || null,
-        })),
+      ...textOperations(state.items),
       text_markups: state.items
         .filter((it) => it.kind === "markup")
         .map((it) => ({
@@ -3936,22 +4018,7 @@ async function exportPdf(coverIds) {
         })),
     };
 
-    const formData = new FormData();
-    formData.append("file", state.file);
-    const operations = new Blob([JSON.stringify(payload)], { type: "application/json" });
-    formData.append("operations", operations, "operations.json");
-
-    const res = await fetch("/api/pdf/apply", {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(errText || `HTTP ${res.status}`);
-    }
-
-    const blob = await res.blob();
+    const blob = await requestEditedPdf(state.file, payload);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
