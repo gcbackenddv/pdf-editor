@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=44" />
+  <link rel="stylesheet" href="/styles.css?v=45" />
 </head>
 <body>
   <div class="app-shell">
@@ -12,7 +12,7 @@
     <header class="toolbar" id="main-header">
       <div class="toolbar-left">
         <button id="back-btn" class="icon-btn hidden" title="Back / Close">←</button>
-        <button id="sidebar-toggle-btn" class="icon-btn" title="Pages">☰</button>
+        <button id="sidebar-toggle-btn" class="icon-btn" title="Pages" aria-controls="sidebar" aria-expanded="false">☰</button>
         <label class="icon-btn open-pill" for="pdf-upload" title="Open PDF">
           <span>Open</span>
           <input id="pdf-upload" type="file" accept="application/pdf" hidden />
@@ -28,9 +28,6 @@
         <button id="redo-btn" class="icon-btn" title="Redo" disabled>↷</button>
         <button id="delete-item-btn" class="icon-btn hidden" title="Delete Selected" disabled>🗑</button>
         <button id="search-toggle-btn" class="icon-btn" title="Search">🔍</button>
-        <button id="zoom-out-btn" class="icon-btn desktop-only" title="Zoom Out">−</button>
-        <span id="zoom-label" class="zoom-label desktop-only">100%</span>
-        <button id="zoom-in-btn" class="icon-btn desktop-only" title="Zoom In">+</button>
         <button id="export-btn" class="save-link" disabled>Save</button>
       </div>
 
@@ -49,9 +46,9 @@
     <div id="search-bar" class="search-bar hidden">
       <input id="search-input" type="text" placeholder="Search text in PDF..." />
       <span id="search-count" class="search-count">0 matches</span>
-      <button id="search-prev-btn" class="pill-btn">↑</button>
-      <button id="search-next-btn" class="pill-btn">↓</button>
-      <button id="search-close-btn" class="pill-btn">✕</button>
+      <button id="search-prev-btn" aria-label="Previous match" class="pill-btn">↑</button>
+      <button id="search-next-btn" aria-label="Next match" class="pill-btn">↓</button>
+      <button id="search-close-btn" aria-label="Close search" class="pill-btn">✕</button>
     </div>
 
     <!-- Main Workspace -->
@@ -64,6 +61,7 @@
         <div id="thumbnails-list" class="thumbnails-list"></div>
       </aside>
 
+      <button id="sidebar-backdrop" aria-label="Close pages" tabindex="-1"></button>
       <main class="canvas-viewport" id="viewport">
         <!-- Home / Choose PDF File Screen (matches reference image 3) -->
         <div id="empty-state" class="empty-state">
@@ -81,14 +79,19 @@
       </main>
     </div>
 
-    <!-- Floating Page Indicator Pill (< 1/3 >) -->
+    <!-- Page navigation and zoom -->
     <div id="page-pill-bar" class="page-pill-bar hidden">
       <button id="prev-page-btn" class="circle-nav-btn" title="Previous Page">‹</button>
       <div class="page-pill-red">
-        <input id="page-jump-input" type="number" min="1" value="1" />
+        <input id="page-jump-input" type="number" min="1" value="1" inputmode="numeric" aria-label="Page number" />
         <span id="page-total-label">/ 1</span>
       </div>
       <button id="next-page-btn" class="circle-nav-btn" title="Next Page">›</button>
+      <div id="zoom-controls" role="group" aria-label="Zoom">
+        <button id="zoom-out-btn" class="icon-btn" title="Zoom Out">−</button>
+        <button id="zoom-label" class="zoom-label" title="Fit to width" aria-label="Fit to width">100%</button>
+        <button id="zoom-in-btn" class="icon-btn" title="Zoom In">+</button>
+      </div>
     </div>
 
     <dialog id="shape-color-dialog" aria-labelledby="shape-color-title">
@@ -334,6 +337,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=54"></script>
+  <script type="module" src="/app.js?v=55"></script>
 </body>
 </html>
