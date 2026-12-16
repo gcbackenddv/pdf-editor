@@ -476,6 +476,16 @@ html, body {
   line-height: 1;
 }
 
+.text-layer.interactive:not(.highlighting) span {
+  cursor: grab;
+  touch-action: none;
+}
+
+.page-wrapper.moving-pdf-text .text-layer,
+.page-wrapper.moving-pdf-text canvas.overlay-canvas {
+  cursor: grabbing !important;
+}
+
 .text-layer.highlighting { touch-action: none; cursor: text; }
 .text-layer.highlighting span { touch-action: none; }
 
