@@ -409,6 +409,27 @@ redoBtn.addEventListener("click", () => {
   redrawAllOverlays();
 });
 
+// Reuse the toolbar artwork with a precise hotspot and a white outline
+// that keeps the pointer visible on dark PDF pages.
+function toolCursor(icon, fallback = "crosshair") {
+  const drawing = `<path d="M1 6h10M6 1v10"/><g transform="translate(9 9) scale(.85)">${icon.innerHTML}</g>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"
+      fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <g color="white" stroke-width="4">${drawing}</g>
+    <g color="#111827" stroke-width="2">${drawing}</g>
+  </svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 6 6, ${fallback}`;
+}
+
+const toolCursors = { select: "default", pan: "grab", text: "text" };
+for (const tool of ["editText", "highlight", "draw", "whiteout", "redact", "crop"]) {
+  const icon = toolsBar.querySelector(`[data-tool="${tool}"] svg`);
+  toolCursors[tool] = toolCursor(icon, tool === "highlight" || tool === "editText" ? "text" : "crosshair");
+}
+for (const input of shapePicker.querySelectorAll("input")) {
+  toolCursors[input.value] = toolCursor(input.nextElementSibling);
+}
+
 // Tool switching
 toolsBar.addEventListener("click", (e) => {
   const btn = e.target.closest(".dock-btn");
@@ -439,6 +460,7 @@ function setActiveTool(tool) {
   images.stopPicking();
   if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
   state.tool = tool;
+  state.hoveredLineKey = null;
   document.querySelectorAll(".dock-btn").forEach((b) => {
     const t = b.dataset.toolName || b.dataset.tool;
     b.classList.toggle("active", t === tool || (t === "shapes" && shapeTypes.has(tool)));
@@ -453,15 +475,16 @@ function setActiveTool(tool) {
   redrawAllOverlays();
 }
 
-function updateLayerInteractivity() {
+function updateLayerInteractivity(root = pagesContainer) {
   const isPan = state.tool === "pan" || state.spacePanning;
   viewportEl.classList.toggle("panning", isPan);
-  document.querySelectorAll(".text-layer").forEach((tl) => {
+  viewportEl.style.setProperty("--tool-cursor", isPan ? "grab" : toolCursors[state.tool]);
+  root.querySelectorAll(".text-layer").forEach((tl) => {
     tl.classList.toggle("interactive", ["select", "highlight"].includes(state.tool) && !isPan);
     tl.classList.toggle("highlighting", state.tool === "highlight" && !isPan);
-    tl.classList.remove("over-highlight");
+    tl.parentElement.style.removeProperty("--hover-cursor");
   });
-  document.querySelectorAll(".overlay-canvas").forEach((oc) => {
+  root.querySelectorAll(".overlay-canvas").forEach((oc) => {
     // Lock touch-action in editText/drawing modes so finger drag moves text instead of scrolling
     const allowScroll = isPan || state.tool === "select";
     oc.classList.toggle("allow-touch-scroll", allowScroll);
@@ -639,6 +662,7 @@ viewportEl.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch" || !e.isPrimary || e.button !== 0) return;
   if (state.tool === "pan" || state.spacePanning) {
     viewportEl.setPointerCapture(e.pointerId);
+    viewportEl.classList.add("dragging-page");
     panState = {
       pointer: e.pointerId,
       x: e.clientX,
@@ -655,7 +679,9 @@ window.addEventListener("pointermove", (e) => {
   viewportEl.scrollTop = panState.st - (e.clientY - panState.y);
 });
 viewportEl.addEventListener("lostpointercapture", e => {
-  if (panState?.pointer === e.pointerId) panState = null;
+  if (panState?.pointer !== e.pointerId) return;
+  panState = null;
+  viewportEl.classList.remove("dragging-page");
 });
 
 const images = setupImages({
@@ -1099,7 +1125,7 @@ async function paintPage(wrapper, signal) {
     refreshCleanPageBackground(origIdx);
   }
   drawOverlay(overlayCanvas, origIdx);
-  updateLayerInteractivity();
+  updateLayerInteractivity(wrapper);
 }
 
 async function renderSelectableTextLayer(page, viewport, container) {
@@ -2024,6 +2050,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     toolsBar.classList.remove("editing-text");
     if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
     activeEditorSession = null;
+    // End one-shot placement before an outside pointerdown reaches the page.
+    if (state.tool === "text") setActiveTool("select");
     scheduleRefit();
     wrapper.classList.remove("editing-item");
     if (sourceMask) {
@@ -2049,7 +2077,10 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     const plain = runs.map((rn) => rn.text).join("");
     const box = wrap.getBoundingClientRect();
     const page = wrapper.getBoundingClientRect();
-    fmt.width = Math.min(1, Math.max(1, box.width) / page.width);
+    // Allow for subpixel rounding between the browser and PDF text metrics.
+    const autoWidth = styleOpts.addedText && !styleOpts.widthLocked && fmt.alignment === "left";
+    const width = autoWidth ? Math.min(box.width + 1, (1 - normX) * page.width) : box.width;
+    fmt.width = Math.min(1, Math.max(1, width) / page.width);
     fmt.height = Math.min(1, Math.max(1, box.height) / page.height);
     wrap.remove();
     const applying = commit && !(styleOpts.originalPdfText && unchanged);
@@ -2913,6 +2944,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     if (hit && hit.kind === "text") {
       const styleObj = {
         itemId: hit.id,
+        addedText: true,
         alignment: hit.alignment,
         lineHeight: hit.lineHeight,
         color: hit.color,
@@ -3409,7 +3441,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     const item = move.target;
     item.x = Math.max(0, Math.min(1 - item.width, move.originX + nx - move.startNx));
     item.y = Math.max(0, Math.min(1 - item.height, move.originY + ny - move.startNy));
-    wrapper.classList.add("moving-pdf-text");
+    wrapper.classList.add("moving-item");
     drawOverlay(canvas, pageIdx);
   }
 
@@ -3588,7 +3620,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   });
 
   canvas.addEventListener("pointerdown", (e) => {
-    if (state.tool === "pan" || state.spacePanning) return;
+    if (state.tool === "select" || state.tool === "pan" || state.spacePanning) return;
     const { nx, ny } = normCoords(e);
 
     if (state.tool === "editText") {
@@ -3604,7 +3636,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
     if (state.tool === "text") {
       e.preventDefault();
-      spawnInlineTextarea(wrapper, nx, ny, "", state.size, state.color, (val, fmt) => {
+      const style = { color: state.color, addedText: true };
+      spawnInlineTextarea(wrapper, nx, ny, "", state.size, style, (val, fmt) => {
         if (!val.trim()) return;
         pushHistory();
         const id = uid();
@@ -3690,25 +3723,37 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
   });
 
+  wrapper.addEventListener("pointerleave", () => {
+    wrapper.style.removeProperty("--hover-cursor");
+    if (state.hoveredLineKey?.startsWith(pageIdx + ":")) {
+      state.hoveredLineKey = null;
+      drawOverlay(canvas, pageIdx);
+    }
+  }, { signal });
+
   wrapper.addEventListener("pointermove", (e) => {
+    if (state.spacePanning || state.tool === "pan") return;
     const { nx, ny } = normCoords(e);
 
     if (pendingEditLine) {
       movePdfText(e, nx, ny);
       return;
     }
-    if (state.tool === "select" && !dragTarget && e.pointerType === "mouse") {
+    if (state.tool === "select" && !dragTarget && e.pointerType !== "touch") {
       const hit = hitTest(pageIdx, nx, ny, canvas);
-      textLayerDiv.classList.toggle("over-highlight", isTextHighlight(hit));
-      textLayerDiv.style.cursor = hit?.kind === "image" ? "grab" : "";
+      let cursor = "";
+      if (images.picking()) cursor = hit ? "pointer" : "default";
+      else if (e.shiftKey) cursor = "text";
+      else if (isTextHighlight(hit)) cursor = "pointer";
+      else if (hit) cursor = "grab";
+      wrapper.style.setProperty("--hover-cursor", cursor);
     }
     if (state.tool === "editText") {
       const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
       const nextKey = found ? `${pageIdx}:${found.index}` : null;
-      canvas.style.cursor = isTextHighlight(hitReplaced) ? "text"
-        : (hitReplaced?.kind === "textReplace" || found) ? "grab" : "default";
+      wrapper.style.setProperty("--hover-cursor", hitReplaced?.kind === "textReplace" || found ? "text" : "");
       if (nextKey !== state.hoveredLineKey) {
         state.hoveredLineKey = nextKey;
         drawOverlay(canvas, pageIdx);
@@ -3733,6 +3778,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
         dy = Math.max(-box.y, Math.min(1 - box.y - box.h, dy));
       }
       Object.assign(dragStart, { nx, ny });
+      if (dragMode !== "resize") wrapper.classList.add("moving-item");
       if (dragMode === "resize") {
         if (dragStart.resize) {
           resizeTextItem(
@@ -3780,7 +3826,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       const move = pendingEditLine;
       if (move.pointer !== event.pointerId) return;
       pendingEditLine = null;
-      wrapper.classList.remove("moving-pdf-text");
+      wrapper.classList.remove("moving-item");
       if (!move.target) return;
       if (event.type === "pointercancel" ||
           (Math.abs(move.target.x - move.originX) < 1e-6 && Math.abs(move.target.y - move.originY) < 1e-6)) {
@@ -3800,6 +3846,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
 
     if (dragTarget) {
+      wrapper.classList.remove("moving-item");
       dragTarget = null;
       dragMode = null;
       dragStart = null;
