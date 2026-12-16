@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=48" />
+  <link rel="stylesheet" href="/styles.css?v=50" />
 </head>
 <body>
   <div class="app-shell">
@@ -57,6 +57,16 @@
         <div class="sidebar-header">
           <span>Pages</span>
           <span id="page-count-badge" class="badge">0</span>
+        </div>
+        <div class="page-actions">
+          <button id="add-page-btn" title="Insert a blank page after the current page">
+            <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            Add Page
+          </button>
+          <button id="remove-page-btn" title="Remove the current page" disabled>
+            <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+            Remove Page
+          </button>
         </div>
         <div id="thumbnails-list" class="thumbnails-list"></div>
       </aside>
@@ -379,6 +389,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=58"></script>
+  <script type="module" src="/app.js?v=61"></script>
 </body>
 </html>
