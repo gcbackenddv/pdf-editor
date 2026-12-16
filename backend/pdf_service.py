@@ -2,11 +2,13 @@ import base64
 import html as html_lib
 import re
 import struct
+from itertools import groupby
 from pathlib import Path
 from statistics import median
 import math
 import pymupdf as fitz
 
+from backend.embedded_fonts import complete_face, embedded_fonts, font_names, installed_face
 from backend.models import EditRequest
 from backend.type3_fonts import outline_faces
 
@@ -159,40 +161,6 @@ def _draw_text_underline(
         shape.draw_line(fitz.Point(x0, y_line), fitz.Point(x0 + w, y_line))
         shape.finish(color=color, width=max(0.8, fontsize * 0.07), stroke_opacity=opacity)
         shape.commit()
-    table = {
-        "sans": ("helv", "hebo", "heit", "hebi"),
-        "serif": ("tiro", "tibo", "tiit", "tibi"),
-        "mono": ("cour", "cobo", "coit", "cobi"),
-    }
-    reg, bld, itl, b_itl = table.get(family, table["sans"])
-    if bold and italic:
-        return b_itl
-    if bold:
-        return bld
-    if italic:
-        return itl
-    return reg
-
-
-def _font_names(data, pdf_name):
-    """Map PDF resource names and the font's own PostScript name to one face."""
-    names = {pdf_name.split("+")[-1]}
-    try:
-        count = struct.unpack_from(">H", data, 4)[0]
-        for i in range(count):
-            tag, _, offset, _ = struct.unpack_from(">4sIII", data, 12 + 16 * i)
-            if tag != b"name":
-                continue
-            _, records, strings = struct.unpack_from(">HHH", data, offset)
-            for j in range(records):
-                platform, _, _, kind, size, start = struct.unpack_from(">6H", data, offset + 6 + 12 * j)
-                if kind == 6:
-                    pos = offset + strings + start
-                    names.add(data[pos:pos + size].decode("utf-16-be" if platform in (0, 3) else "latin1").split("+")[-1])
-            break
-    except (struct.error, UnicodeError):
-        pass
-    return names
 
 
 def _embedded_font_weight(data: bytes) -> int | None:
@@ -237,6 +205,8 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
         for name, (data, weight) in outlines.items():
             fonts[name] = base64.b64encode(data).decode("ascii")
             font_weights[name] = weight
+        page_fonts = {page.number: page.get_fonts() for page in doc}
+        embedded = embedded_fonts(doc, page_fonts)
         face_families = {}
         pages_out = []
         for idx, page in enumerate(doc):
@@ -244,7 +214,7 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
             ph = page.rect.height or 1.0
             px0 = page.rect.x0
             py0 = page.rect.y0
-            for xref, ext, subtype, name, *_ in page.get_fonts():
+            for xref, ext, subtype, name, *_ in page_fonts[idx]:
                 if subtype == "Type3":
                     face = _type3_face(doc, xref)
                     if face:
@@ -256,15 +226,14 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                             font_weights[source] = weight
                     continue
                 key = name.split("+")[-1]
-                if ext in {"ttf", "otf"} and key not in fonts:
-                    data = doc.extract_font(xref)[3]
-                    if data:
-                        embedded_weight = _embedded_font_weight(data)
-                        for face in _font_names(data, name):
-                            if embedded_weight is not None:
-                                font_weights[face] = embedded_weight
-                        for face in _font_names(data, name):
-                            fonts[face] = base64.b64encode(data).decode("ascii")
+                if xref in embedded and key not in fonts:
+                    data = embedded[xref]
+                    encoded = base64.b64encode(data).decode("ascii")
+                    embedded_weight = _embedded_font_weight(data)
+                    for face in font_names(data, name):
+                        if embedded_weight is not None:
+                            font_weights[face] = embedded_weight
+                        fonts[face] = encoded
             raw_dict = page.get_text("dict")
             paragraphs_out = []
             raw_lines = []
@@ -419,26 +388,22 @@ def render_clean_page_png(
         doc.close()
 
 
-def _runs_to_html(runs: list, aliases=None, alignment="left", line_height=1.25) -> str:
+def _runs_to_html(pieces, alignment, line_height) -> str:
     family_map = {
         "sans": "Helvetica, Arial, sans-serif",
         "serif": "'Times New Roman', Georgia, serif",
         "mono": "'Courier New', Consolas, monospace",
     }
     parts = []
-    for r in runs:
-        fam = family_map.get(r.font_family, "Helvetica, Arial, sans-serif")
-        if aliases and r.source_font in aliases:
-            fam = aliases[r.source_font] + ", " + fam
-        if aliases and (r.source_font, r.font_weight, r.italic) in aliases:
-            fam = aliases[r.source_font, r.font_weight, r.italic]
-        if aliases and r.source_font in aliases and r.font_weight is not None:
+    for r, text, alias in pieces:
+        fam = alias or family_map[r.font_family]
+        if alias and r.font_weight is not None:
             weight = str(r.font_weight)
         else:
             weight = "bold" if (r.bold or (r.font_weight is not None and r.font_weight >= 600)) else "normal"
         style = "italic" if r.italic else "normal"
         deco = "underline" if r.underline else "none"
-        escaped = html_lib.escape(r.text).replace("\n", "<br/>")
+        escaped = html_lib.escape(text).replace("\n", "<br/>")
         color = r.color
         if r.alpha != 255:
             red, green, blue = (round(channel * 255) for channel in hex_to_rgb(color))
@@ -450,6 +415,137 @@ def _runs_to_html(runs: list, aliases=None, alignment="left", line_height=1.25) 
             f'color:{color};{bg_css}">{escaped}</span>'
         )
     return f'<div style="margin:0;padding:0;line-height:{line_height};text-align:{alignment};">{"".join(parts)}</div>'
+
+
+def _rich_text(edit, resources, embedded, outline_names, outlines, families, line_height=1.25):
+    runs = edit.runs
+    archive = fitz.Archive()
+    aliases = {}
+    faces = {}
+    rules = []
+    # At the default 1.25 line height, MuPDF HTML places the baseline at
+    # 0.8 em plus half the extra leading. A PDF span starts at its ascender.
+    baseline = 0.925
+    for xref, _, subtype, name, *_ in resources:
+        if subtype == "Type3":
+            continue
+        data = embedded.get(xref)
+        names = font_names(data, name) if data else {name.split("+")[-1]}
+        text = "".join(run.text for run in runs if run.source_font in names)
+        if not text:
+            continue
+        data = complete_face(data, names, text) if data else installed_face(names, text)
+        if not data:
+            continue
+        ext = "otf" if data.startswith(b"OTTO") else "ttf"
+        alias = f"Original{xref}"
+        try:
+            face = fitz.Font(fontbuffer=data)
+            faces[alias] = face
+            if runs[0].source_font in names and 0 < face.ascender < 2:
+                baseline = face.ascender
+        except (RuntimeError, ValueError):
+            continue
+        filename = f"{alias}.{ext}"
+        archive.add(data, filename)
+        font_weight = _embedded_font_weight(data) or _infer_font_weight(name, 0)
+        _, _, embedded_italic = _classify_font(name, 0)
+        for source_name in names:
+            aliases[source_name] = alias
+        rules.append(
+            f"@font-face {{font-family:{alias};src:url({filename});"
+            f"font-weight:{font_weight};font-style:{'italic' if embedded_italic else 'normal'}}}"
+        )
+
+    def fallback(run):
+        weights = ("Thin", "ExtraLight", "Light", "Regular", "Medium",
+                   "SemiBold", "Bold", "ExtraBold", "Black")
+        requested = run.font_weight or (700 if run.bold else 400)
+        index = min(range(9), key=lambda i: abs((i + 1) * 100 - requested))
+        family = {"sans": "NotoSans", "serif": "NotoSerif", "mono": "NotoSansMono"}[run.font_family]
+        style = weights[index]
+        if run.italic:
+            style = "Italic" if style == "Regular" else style + "Italic"
+        # A Type 3 subset may list the real family only in its descriptor.
+        source = families.get(run.source_font)
+        if source:
+            original = installed_face([f"{source}-{style}"], run.text)
+            if original:
+                alias = f"Installed{len(faces)}"
+                ext = "otf" if original.startswith(b"OTTO") else "ttf"
+                archive.add(original, f"{alias}.{ext}")
+                faces[alias] = fitz.Font(fontbuffer=original)
+                rules.append(f"@font-face {{font-family:{alias};src:url({alias}.{ext});"
+                             f"font-weight:{(index + 1) * 100};"
+                             f"font-style:{'italic' if run.italic else 'normal'}}}")
+                return alias
+        path = Path("/usr/share/fonts/truetype/noto") / f"{family}-{style}.ttf"
+        if not path.is_file():
+            return None
+        alias = family + style
+        if alias not in faces:
+            data = path.read_bytes()
+            archive.add(data, path.name)
+            faces[alias] = fitz.Font(fontbuffer=data)
+            rules.append(f"@font-face {{font-family:{alias};src:url({path.name});"
+                         f"font-weight:{(index + 1) * 100};"
+                         f"font-style:{'italic' if run.italic else 'normal'}}}")
+        return alias
+
+    pieces = []
+    for run in runs:
+        alias = aliases.get(run.source_font)
+        if (run.source_font or "").startswith("Type3 ("):
+            alias = outline_names.get(run.source_font)
+            if not alias or run.font_weight not in (None, outlines[alias][1]) or run.italic:
+                pieces.append((run, run.text, fallback(run)))
+                continue
+            if alias not in faces:
+                data, weight = outlines[alias]
+                archive.add(data, alias + ".otf")
+                faces[alias] = fitz.Font(fontbuffer=data)
+                rules.append(f"@font-face {{font-family:{alias};src:url({alias}.otf);"
+                             f"font-weight:{weight}}}")
+
+        # MuPDF silently substitutes regular serif for unsupported letters
+        # inside a custom face. Match the editor's fallback for just those
+        # Latin characters, leaving complex scripts together for shaping.
+        if not alias:
+            pieces.append((run, run.text, None))
+            continue
+        face = faces[alias]
+        missing = {c for c in set(run.text) if 0x20 <= ord(c) <= 0x024F and not face.has_glyph(ord(c))}
+        if not missing:
+            pieces.append((run, run.text, alias))
+            continue
+        replacement = fallback(run)
+        for use_fallback, letters in groupby(run.text, missing.__contains__):
+            pieces.append((run, "".join(letters), replacement if use_fallback else alias))
+
+    css = "body {margin:0;padding:0}" + "".join(rules)
+    return _runs_to_html(pieces, edit.alignment, line_height), css, archive, baseline
+
+
+def _insert_standard_line(page, rect, edit, resources):
+    """Keep the PDF's standard font and baseline when no HTML layout is needed."""
+    if len(edit.runs) != 1 or edit.alignment != "left":
+        return False
+    run = edit.runs[0]
+    if (run.underline or run.bg_color or not run.text.isascii() or not run.text.isprintable()
+            or not run.source_font):
+        return False
+    fontname = _resolve_pymupdf_font(run.font_family, run.bold or (run.font_weight or 0) >= 600, run.italic)
+    if fitz.Base14_fontdict[fontname] != run.source_font:
+        return False
+    if not any(ext == "n/a" and name == run.source_font for _, ext, _, name, *_ in resources):
+        return False
+    font = fitz.Font(fontname)
+    baseline = rect.y0 + font.ascender * run.font_size
+    if font.text_length(run.text, fontsize=run.font_size) > rect.width or baseline > rect.y1:
+        return False
+    page.insert_text((rect.x0, baseline), run.text, fontname=fontname, fontsize=run.font_size,
+                     color=hex_to_rgb(run.color), fill_opacity=run.alpha / 255)
+    return True
 
 
 def _insert_sized_html(page, rect, content, **options):
@@ -508,11 +604,27 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     try:
         page_count = len(doc)
 
-        source_fonts = {r.page_index: doc[r.page_index].get_fonts() for r in req.text_replacements if r.page_index < page_count}
+        if (req.page_order is None or req.page_order == list(range(page_count))) and not any(
+            (req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
+             req.shapes, req.images, req.redactions)
+        ):
+            return pdf_bytes
+
+        text_edits = [*req.text_replacements, *req.texts]
+        edited_pages = {op.page_index for op in text_edits
+                        if op.page_index < page_count and any(run.source_font for run in op.runs)}
+        source_fonts = {index: doc[index].get_fonts() for index in edited_pages}
+        embedded = embedded_fonts(doc, source_fonts)
 
         use_outlines = any((run.source_font or "").startswith("Type3 (")
-                           for edit in req.text_replacements for run in edit.runs)
+                           for edit in text_edits for run in edit.runs)
         outline_names, outlines = outline_faces(doc) if use_outlines else ({}, {})
+        families = {}
+        if use_outlines:
+            for resources in source_fonts.values():
+                for xref, _, subtype, *_ in resources:
+                    if subtype == "Type3" and (face := _type3_face(doc, xref)):
+                        families[f"Type3 ({xref} 0 R)"] = face[0]
 
         # 1. True Redactions (solid fill) & Transparent Text Replacements (preserves background)
         redacted_pages: set[int] = set()
@@ -555,67 +667,16 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             if rep.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(rep.bg_color))
             if rep.runs:
-                archive = fitz.Archive()
-                aliases = {}
-                rules = []
-                for xref, ext, _, name, *_ in source_fonts[rep.page_index]:
-                    if ext not in {"ttf", "otf"}:
-                        continue
-                    data = doc.extract_font(xref)[3]
-                    if data:
-                        alias = f"Original{xref}"
-                        filename = f"{alias}.{ext}"
-                        archive.add(data, filename)
-                        embedded_weight = _embedded_font_weight(data)
-                        font_weight = embedded_weight or _infer_font_weight(name, 0)
-                        _, _, embedded_italic = _classify_font(name, 0)
-                        for face in _font_names(data, name):
-                            aliases[face] = alias
-                        rules.append(
-                            f"@font-face {{font-family:{alias};src:url({filename});"
-                            f"font-weight:{font_weight};font-style:{'italic' if embedded_italic else 'normal'}}}"
-                        )
-                # Keep source outlines when available; otherwise use the closest static weight.
-                for run in rep.runs:
-                    if not (run.source_font or "").startswith("Type3 ("):
-                        continue
-                    key = (run.source_font, run.font_weight, run.italic)
-                    if key in aliases:
-                        continue
-                    name = outline_names.get(run.source_font)
-                    if name and run.font_weight in (None, outlines[name][1]) and not run.italic:
-                        if name not in aliases.values():
-                            data, weight = outlines[name]
-                            archive.add(data, name + ".otf")
-                            rules.append(f"@font-face {{font-family:{name};src:url({name}.otf);"
-                                         f"font-weight:{weight}}}")
-                        aliases[run.source_font] = name
-                        aliases[key] = name
-                        continue
-                    weights = ("Thin", "ExtraLight", "Light", "Regular", "Medium",
-                               "SemiBold", "Bold", "ExtraBold", "Black")
-                    requested = run.font_weight or (700 if run.bold else 400)
-                    index = min(range(9), key=lambda i: abs((i + 1) * 100 - requested))
-                    family = {"sans": "NotoSans", "serif": "NotoSerif", "mono": "NotoSansMono"}[run.font_family]
-                    style = weights[index]
-                    if run.italic:
-                        style = "Italic" if style == "Regular" else style + "Italic"
-                    path = Path("/usr/share/fonts/truetype/noto") / f"{family}-{style}.ttf"
-                    if path.is_file():
-                        alias = family + style
-                        if alias not in aliases.values():
-                            archive.add(path.read_bytes(), path.name)
-                            rules.append(f"@font-face {{font-family:{alias};src:url({path.name});"
-                                         f"font-weight:{'bold' if requested >= 600 else 'normal'};"
-                                         f"font-style:{'italic' if run.italic else 'normal'}}}")
-                        aliases[key] = alias
-                css = "body {margin:0;padding:0}" + "".join(rules)
+                resources = source_fonts.get(rep.page_index, ())
+                if _insert_standard_line(page, rect, rep, resources):
+                    continue
                 line_height = rep.line_height or 1.25
+                content, css, archive, baseline = _rich_text(
+                    rep, resources, embedded, outline_names, outlines, families, line_height
+                )
                 text_rect = fitz.Rect(rect)
-                # Extra leading is split above and below each line in HTML.
-                # Keep the first line anchored when using the source spacing.
-                text_rect.y0 -= (line_height - 1.25) * rep.runs[0].font_size / 2
-                content = _runs_to_html(rep.runs, aliases, rep.alignment, line_height)
+                html_baseline = 0.8 + (line_height - 1) / 2
+                text_rect.y0 += (baseline - html_baseline) * rep.runs[0].font_size
                 _insert_sized_html(page, text_rect, content, css=css, archive=archive)
                 continue
             fontname = _resolve_pymupdf_font(
@@ -803,7 +864,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             if t.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(t.bg_color), fill_opacity=t.opacity)
             if t.runs:
-                _insert_sized_html(page, rect, _runs_to_html(t.runs, alignment=t.alignment))
+                content, css, archive, _ = _rich_text(
+                    t, source_fonts.get(t.page_index, ()), embedded, outline_names, outlines, families
+                )
+                _insert_sized_html(page, rect, content, css=css, archive=archive)
                 continue
             t_font = _resolve_pymupdf_font(
                 t.font_family,
