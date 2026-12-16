@@ -1,7 +1,10 @@
 import base64
 import json
 import random
+from pathlib import Path
+
 import pymupdf as fitz
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
@@ -563,7 +566,8 @@ def test_extract_paragraphs_centered_and_indented():
     assert lines[1]["runs"][-1]["color"] == "#000000"
 
 
-def test_type3_edit_uses_source_outline_and_color():
+@pytest.mark.parametrize("weight,text", [(600, "AA"), (900, "AhAxA")])
+def test_type3_edit_uses_source_outline_and_color(weight, text):
     from backend.models import EditRequest
     from backend.pdf_service import apply_edits, extract_text_lines
 
@@ -580,7 +584,7 @@ def test_type3_edit_uses_source_outline_and_color():
     glyph = obj("<<>>", b"600 0 0 0 600 700 d1\n0 0 m\n300 700 l\n600 0 l\nh\nf")
     cmap = obj("<<>>", b"begincmap\n1 begincodespacerange\n<00><FF>\nendcodespacerange\n"
                         b"1 beginbfchar\n<41><0041>\nendbfchar\nendcmap")
-    desc = obj("<< /Type /FontDescriptor /FontName /Sample /FontFamily (Sample) /FontWeight 600 >>")
+    desc = obj(f"<< /Type /FontDescriptor /FontName /Sample /FontFamily (Sample Sans) /FontWeight {weight} >>")
     face = obj(f"<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] "
                f"/FontBBox [0 0 600 700] /CharProcs << /A {glyph} 0 R >> "
                f"/Encoding << /Type /Encoding /Differences [65 /A] >> /Widths [600] "
@@ -594,11 +598,18 @@ def test_type3_edit_uses_source_outline_and_color():
     alias = data["font_aliases"][run["source_font"]]
     assert data["fonts"][alias]
     assert run["color"] == "#006633"
-    edit = dict(page_index=0, x=.1, y=.2, width=.7, height=.3, new_text="AA",
-                runs=[dict(run, text="AA")], **{"orig_" + k: line[k] for k in ("x", "y", "width", "height")})
+    edit = dict(page_index=0, x=.1, y=.2, width=.7, height=.3, new_text=text,
+                runs=[dict(run, text=text)], **{"orig_" + k: line[k] for k in ("x", "y", "width", "height")})
     with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[edit]))) as out:
-        span = out[0].get_text("dict")["blocks"][0]["lines"][0]["spans"][0]
-        assert (span["text"], span["font"], span["size"], span["color"]) == ("AA", alias, 18, 0x006633)
+        spans = out[0].get_text("dict")["blocks"][0]["lines"][0]["spans"]
+        assert "".join(s["text"] for s in spans) == text
+        for span in spans:
+            assert (span["size"], span["color"]) == (18, 0x006633)
+        fallback = ("NotoSans-Black" if Path("/usr/share/fonts/truetype/noto/NotoSans-Black.ttf").is_file()
+                    else "NimbusSans-Bold")
+        assert [s["font"] for s in spans for _ in s["text"]] == [
+            alias if char == "A" else fallback for char in text
+        ]
 
 
 def test_text_edit_retains_different_opacities_with_the_same_rgb():
