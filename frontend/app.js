@@ -107,8 +107,8 @@ function restoreHistory(snapshot) {
   state.items = items;
 }
 
-function pushHistory() {
-  state.undoStack.push(historySnapshot());
+function pushHistory(snapshot = historySnapshot()) {
+  state.undoStack.push(snapshot);
   state.redoStack = [];
   syncHistoryButtons();
 }
@@ -419,6 +419,8 @@ toolsBar.addEventListener("click", (e) => {
   setActiveTool(tool === "shapes" ? shapePicker.querySelector(":checked").value : tool);
   if (tool === "editText") {
     showToast("Tap or drag any text on the PDF");
+  } else if (tool === "select") {
+    showToast("Drag to move text · Shift + drag to select for copying");
   }
 });
 
@@ -2531,50 +2533,31 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   }
 }
 
-function wrapCanvasText(ctx, text, maxWidthPx) {
-  const out = [];
-  for (const para of (text || "").split("\n")) {
-    if (!maxWidthPx || maxWidthPx <= 0) {
-      out.push(para);
-      continue;
-    }
-    const words = para.split(/\s+/);
-    let line = "";
-    for (const word of words) {
-      const test = line ? `${line} ${word}` : word;
-      if (ctx.measureText(test).width > maxWidthPx && line) {
-        out.push(line);
-        line = word;
-      } else {
-        line = test;
-      }
-    }
-    out.push(line);
-  }
-  return out;
-}
-
-function isMultiLineBlock(origHeight, fontSize, canvas) {
-  const h = Number(canvas.dataset.logicalH || canvas.height);
-  const oneLinePx = fontSize * 1.35 * state.zoom * 1.75;
-  return origHeight * h > oneLinePx;
-}
-
-function measureTextBoxNorm(canvas, text, fontSize, maxNormWidth = null, fontFamily = "sans", bold = false, italic = false) {
+// Keep the source line breaks. Tight PDF bounds may be narrower than the
+// same words rendered with the embedded fonts in the editor and exporter.
+function movablePdfText(canvas, pageIdx, line) {
+  const runs = line.runs.map(run => editorRun(run, {}));
   const ctx = canvas.getContext("2d");
-  const w = Number(canvas.dataset.logicalW || canvas.width);
-  const h = Number(canvas.dataset.logicalH || canvas.height);
-  const { pxFont, css } = buildCanvasFont(fontSize, fontFamily, bold, italic);
+  let width = 0;
+  let advance = 0;
   ctx.save();
-  ctx.font = css;
-  const maxPxW = maxNormWidth ? maxNormWidth * w : null;
-  const lines = wrapCanvasText(ctx, text || " ", maxPxW);
-  const measuredMaxW = Math.max(24, ...lines.map((l) => ctx.measureText(l || " ").width));
+  for (const run of runs) {
+    ctx.font = buildCanvasFont(run.fontSize, run.fontFamily, run.bold, run.italic, run.sourceFont, run.fontWeight).css;
+    for (const part of run.text.split(/(\n)/)) {
+      if (part === "\n") advance = 0;
+      else advance += ctx.measureText(part).width;
+      width = Math.max(width, advance);
+    }
+  }
   ctx.restore();
-  const totalPxH = Math.max(pxFont * 1.15, lines.length * pxFont * 1.25);
   return {
-    width: Math.min(0.95, (maxPxW ? Math.max(maxPxW, measuredMaxW * 0.9) : measuredMaxW) / w),
-    height: Math.min(0.95, totalPxH / h),
+    id: uid(), kind: "textReplace", pageIndex: pageIdx,
+    origX: line.x, origY: line.y, origWidth: line.width, origHeight: line.height,
+    x: line.x, y: line.y,
+    width: Math.min(1, Math.max(line.width, (width + 1) / Number(canvas.dataset.logicalW))),
+    height: line.height, newText: line.text, lineHeight: line.line_height, runs,
+    fontSize: line.font_size, fontFamily: line.font_family, fontWeight: line.font_weight,
+    bold: line.bold, italic: line.italic, color: line.color,
   };
 }
 
@@ -3165,11 +3148,57 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     }
   });
 
+  function beginTextMove(event, nx, ny, existingItem = null) {
+    const pad = event.pointerType === "touch" ? 0.02 : state.tool === "editText" ? 0.008 : 0;
+    const line = existingItem ? null : findExistingTextLine(pageIdx, nx, ny, pad)?.line;
+    if (!line && !existingItem) return false;
+    pendingEditLine = {
+      pointer: event.pointerId, startNx: nx, startNy: ny,
+      startX: event.clientX, startY: event.clientY, line, existingItem,
+      previousId: state.selectedId,
+    };
+    if (state.tool === "select") {
+      event.preventDefault();
+      textLayerDiv.setPointerCapture(event.pointerId);
+      window.getSelection()?.removeAllRanges();
+      hideTextSelectionMenu();
+    }
+    state.selectedId = existingItem?.id || null;
+    redrawAllOverlays();
+    return true;
+  }
+
+  function movePdfText(e, nx, ny) {
+    const move = pendingEditLine;
+    if (move.pointer !== e.pointerId) return;
+    if (!move.target) {
+      if (Math.hypot(e.clientX - move.startX, e.clientY - move.startY) < 4) return;
+      move.before = historySnapshot();
+      move.target = move.existingItem || movablePdfText(canvas, pageIdx, move.line);
+      move.originX = move.target.x;
+      move.originY = move.target.y;
+      if (!move.existingItem) {
+        const { x, y, width, height } = move.line;
+        const mask = maskOriginalText(wrapper, pageIdx, { x, y, width, height });
+        state.items.push(move.target);
+        refreshCleanPageBackground(pageIdx).finally(() => mask.remove());
+      }
+      state.selectedId = move.target.id;
+      state.hoveredLineKey = null;
+      if (state.tool === "editText") canvas.setPointerCapture(e.pointerId);
+    }
+    const item = move.target;
+    item.x = Math.max(0, Math.min(1 - item.width, move.originX + nx - move.startNx));
+    item.y = Math.max(0, Math.min(1 - item.height, move.originY + ny - move.startNy));
+    wrapper.classList.add("moving-pdf-text");
+    drawOverlay(canvas, pageIdx);
+  }
+
   // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
   textLayerDiv.addEventListener("pointerdown", (e) => {
     if (state.tool !== "select" || state.spacePanning) return;
     const { nx, ny } = normCoords(e);
-    if (!e.isPrimary) return;
+    if (!e.isPrimary || e.button !== 0 || e.shiftKey) return;
     const touchId = e.pointerType === "touch" && e.target.closest(".item-touch-target")?.dataset.id;
     if (touchId) {
       const item = state.items.find(it => it.id === touchId);
@@ -3187,9 +3216,11 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const selectedItem = state.items.find((it) => it.id === state.selectedId && it.pageIndex === pageIdx);
     const hit = hitTest(pageIdx, nx, ny, canvas);
 
-    if ((selectedItem && hitResizeHandle(selectedItem, nx, ny)) || hit) {
+    const resizing = selectedItem && hitResizeHandle(selectedItem, nx, ny);
+    if (!resizing && (!hit || hit.kind === "textReplace") && beginTextMove(e, nx, ny, hit)) return;
+    if (resizing || hit) {
       e.preventDefault();
-      if (selectedItem && hitResizeHandle(selectedItem, nx, ny)) {
+      if (resizing) {
         textLayerDiv.setPointerCapture(e.pointerId);
         dragTarget = selectedItem;
         dragMode = "resize";
@@ -3329,51 +3360,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
     const { nx, ny } = normCoords(e);
 
     if (state.tool === "editText") {
-      // Do NOT preventDefault or setPointerCapture on initial touch so 'click' fires cleanly on iPad/phone
-      const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
-      if (hitReplaced && hitReplaced.kind === "textReplace") {
-        state.selectedId = hitReplaced.id;
-        pendingEditLine = {
-          existingItem: hitReplaced,
-          startNx: nx,
-          startNy: ny,
-          moved: false,
-        };
-        dragTarget = hitReplaced;
-        dragMode = "move";
-        dragStart = { nx, ny };
-        pushHistory();
-        drawOverlay(canvas, pageIdx);
-        return;
-      }
-
-      const touchPad = e.pointerType === "touch" || window.innerWidth <= 1024 ? 0.02 : 0.008;
-      const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
-      if (found) {
-        const ln = found.line;
-        const existing = findReplacedItemForLine(pageIdx, ln);
-        if (existing) {
-          state.selectedId = existing.id;
-          pendingEditLine = {
-            existingItem: existing,
-            startNx: nx,
-            startNy: ny,
-            moved: false,
-          };
-          dragTarget = existing;
-          dragMode = "move";
-          dragStart = { nx, ny };
-          pushHistory();
-          drawOverlay(canvas, pageIdx);
-          return;
-        }
-        pendingEditLine = {
-          line: ln,
-          startNx: nx,
-          startNy: ny,
-          moved: false,
-        };
-      }
+      // Keep taps available to the inline editor until a drag actually starts.
+      if (!e.isPrimary || e.button !== 0) return;
+      const hit = hitTest(pageIdx, nx, ny, canvas);
+      beginTextMove(e, nx, ny, hit?.kind === "textReplace" ? hit : null);
       return;
     }
 
@@ -3470,61 +3460,11 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
   wrapper.addEventListener("pointermove", (e) => {
     const { nx, ny } = normCoords(e);
 
+    if (pendingEditLine) {
+      movePdfText(e, nx, ny);
+      return;
+    }
     if (state.tool === "editText") {
-      if (pendingEditLine) {
-        const dist = Math.hypot(nx - pendingEditLine.startNx, ny - pendingEditLine.startNy);
-        if (!pendingEditLine.moved && dist > 0.006) {
-          pendingEditLine.moved = true;
-          try { canvas.setPointerCapture(e.pointerId); } catch {}
-          if (!pendingEditLine.existingItem && pendingEditLine.line) {
-            const ln = pendingEditLine.line;
-            pushHistory();
-            const id = uid();
-            const wrapW = isMultiLineBlock(ln.height, ln.font_size || 12, canvas) ? ln.width : null;
-            const measured = measureTextBoxNorm(canvas, ln.text, ln.font_size || 12, wrapW);
-            const newItem = {
-              id,
-              kind: "textReplace",
-              pageIndex: pageIdx,
-              origX: ln.x,
-              origY: ln.y,
-              origWidth: ln.width,
-              origHeight: ln.height,
-              x: ln.x,
-              y: ln.y,
-              width: Math.max(ln.width, measured.width),
-              height: Math.max(ln.height, measured.height),
-              newText: ln.text,
-              lineHeight: ln.line_height,
-              runs: ln.runs.map(run => editorRun(run, {})),
-              fontFamily: ln.font_family,
-              bold: ln.bold,
-              italic: ln.italic,
-              fontSize: ln.font_size || 12,
-              color: ln.color || "#111827",
-            };
-            state.items.push(newItem);
-            state.selectedId = id;
-            syncHistoryButtons();
-            refreshCleanPageBackground(pageIdx);
-            dragTarget = newItem;
-            dragMode = "move";
-            dragStart = { nx: pendingEditLine.startNx, ny: pendingEditLine.startNy };
-          }
-        }
-      }
-
-      if (dragTarget && dragStart) {
-        const dx = nx - dragStart.nx;
-        const dy = ny - dragStart.ny;
-        dragStart = { nx, ny };
-        dragTarget.x = Math.max(0, Math.min(0.98, dragTarget.x + dx));
-        dragTarget.y = Math.max(0, Math.min(0.98, dragTarget.y + dy));
-        canvas.style.cursor = "grabbing";
-        drawOverlay(canvas, pageIdx);
-        return;
-      }
-
       const hitReplaced = hitTest(pageIdx, nx, ny, canvas);
       const touchPad = e.pointerType === "touch" ? 0.02 : 0.008;
       const found = findExistingTextLine(pageIdx, nx, ny, touchPad);
@@ -3597,22 +3537,25 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx) {
   const finishPointer = (event) => {
     if (dragStart?.pointer != null && dragStart.pointer !== event.pointerId) return;
     if (pendingEditLine) {
-      const info = pendingEditLine;
+      const move = pendingEditLine;
+      if (move.pointer !== event.pointerId) return;
       pendingEditLine = null;
-      if (!info.moved) {
-        // Pop speculative history if existingItem; the 'click' handler opens the inline editor
-        if (info.existingItem && state.undoStack.length) {
-          state.undoStack.pop();
-          syncHistoryButtons();
-        }
-      } else if (dragTarget) {
+      wrapper.classList.remove("moving-pdf-text");
+      if (!move.target) return;
+      if (event.type === "pointercancel" ||
+          (Math.abs(move.target.x - move.originX) < 1e-6 && Math.abs(move.target.y - move.originY) < 1e-6)) {
+        restoreHistory(move.before);
+        state.selectedId = move.previousId;
+        if (!move.existingItem) refreshCleanPageBackground(pageIdx);
+      } else {
+        pushHistory(move.before);
+      }
+      if (state.tool === "editText") {
         suppressNextClick = true;
         setTimeout(() => { suppressNextClick = false; }, 120);
-        showAnnotToolbar(dragTarget, canvas);
       }
-      dragTarget = null;
-      dragMode = null;
-      dragStart = null;
+      syncHistoryButtons();
+      drawOverlay(canvas, pageIdx);
       return;
     }
 
