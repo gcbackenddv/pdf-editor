@@ -77,6 +77,44 @@ def test_pdf_info():
     assert data["pages"][0]["width"] == 400.0
 
 
+def test_add_blank_page_without_other_edits():
+    res = client.post(
+        "/api/pdf/apply", files={"file": ("sample.pdf", make_sample_pdf(), "application/pdf")},
+        data={"operations": json.dumps({"blank_pages": [{"width": 600, "height": 400}]})},
+    )
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as doc:
+        assert len(doc) == 4
+        assert doc[-1].rect == fitz.Rect(0, 0, 600, 400)
+        assert not doc[-1].get_text()
+
+
+def test_edit_insert_reorder_and_remove_pages():
+    ops = {
+        "blank_pages": [{"width": 300, "height": 500}, {"width": 600, "height": 400}],
+        "page_order": [1, 3, 4, 0, 2],
+        "pages": [{"page_index": 2, "delete": True}, {"page_index": 4, "delete": True}],
+        "texts": [{"page_index": 3, "x": .1, "y": .1, "width": .8, "text": "New page"}],
+    }
+    res = client.post(
+        "/api/pdf/apply", files={"file": ("sample.pdf", make_sample_pdf(), "application/pdf")},
+        data={"operations": json.dumps(ops)},
+    )
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as doc:
+        assert [p.get_text().strip() for p in doc] == ["PAGE_TWO_TEXT", "New page", "SECRET_TOKEN_123"]
+        assert doc[1].rect == fitz.Rect(0, 0, 300, 500)
+
+
+def test_remove_all_pages_is_rejected():
+    res = client.post(
+        "/api/pdf/apply", files={"file": ("sample.pdf", make_sample_pdf(), "application/pdf")},
+        data={"operations": json.dumps({"page_order": []})},
+    )
+    assert res.status_code == 400
+    assert "zero remaining pages" in res.json()["detail"]
+
+
 def test_apply_all_edit_operations():
     raw = make_sample_pdf()
     operations = {
