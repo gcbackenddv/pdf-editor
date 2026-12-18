@@ -757,3 +757,29 @@ def test_duplicate_page_can_be_edited_independently():
         assert doc[0].get_text().strip() == "SECRET_TOKEN_123"
         assert doc[1].get_text().splitlines() == ["SECRET_TOKEN_123", "Copy only"]
         assert doc[1].rect == doc[0].rect
+
+
+@pytest.mark.parametrize(("rotation", "delta", "expected"), [
+    (0, 0, (100, 220, 400, 460)),
+    (0, 90, (150, 280, 350, 640)),
+    (90, 0, (150, 280, 350, 640)),
+    (90, 90, (200, 340, 500, 580)),
+    (270, 0, (250, 160, 450, 520)),
+])
+def test_crop_uses_displayed_coordinates_on_pre_cropped_page(rotation, delta, expected):
+    with fitz.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        page.set_cropbox(fitz.Rect(50, 100, 550, 700))
+        page.set_rotation(rotation)
+        raw = doc.tobytes()
+
+    operations = {"pages": [{"page_index": 0, "rotate_delta": delta,
+                             "crop": {"x": .1, "y": .2, "width": .6, "height": .4}}]}
+    result = client.post(
+        "/api/pdf/apply", files={"file": ("sample.pdf", raw, "application/pdf")},
+        data={"operations": json.dumps(operations)},
+    )
+    assert result.status_code == 200, result.text
+    with fitz.open(stream=result.content) as saved:
+        assert tuple(saved[0].cropbox) == pytest.approx(expected)
+        assert saved[0].rotation == (rotation + delta) % 360
