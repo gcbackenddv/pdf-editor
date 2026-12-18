@@ -2,6 +2,12 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+FontFamily = Literal[
+    "sans", "serif", "mono", "montserrat", "nunito", "raleway", "playfair", "lora",
+    "jetbrains", "bengalisans", "bengaliserif",
+]
+
+
 class CropBox(BaseModel):
     x: float = Field(ge=0.0, le=1.0)
     y: float = Field(ge=0.0, le=1.0)
@@ -25,7 +31,7 @@ class TextRun(BaseModel):
     source_font: str | None = None
     text: str
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
-    font_family: Literal["sans", "serif", "mono"] = "sans"
+    font_family: FontFamily = "sans"
     bold: bool = False
     font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
@@ -47,7 +53,7 @@ class TextOp(BaseModel):
     text: str
     runs: list[TextRun] = Field(default_factory=list)
     font_size: float = Field(gt=1.0, le=200.0, default=16.0)
-    font_family: Literal["sans", "serif", "mono"] = "sans"
+    font_family: FontFamily = "sans"
     bold: bool = False
     font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
@@ -132,7 +138,7 @@ class TextReplaceOp(BaseModel):
     new_text: str
     runs: list[TextRun] = Field(default_factory=list)
     font_size: float = Field(gt=1.0, le=200.0, default=12.0)
-    font_family: Literal["sans", "serif", "mono"] = "sans"
+    font_family: FontFamily = "sans"
     bold: bool = False
     font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
