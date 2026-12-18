@@ -1,4 +1,5 @@
-import { setupStudio } from "/studio.js?v=1";
+import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
+import { setupStudio } from "/studio.js?v=4";
 import { setupImages } from "/images.js?v=1";
 import { setupSigning } from "/signing.js?v=4";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
@@ -1431,10 +1432,12 @@ function getSelectedItem() {
 }
 
 function fontFamilyCss(family, sourceFont, addedText = false) {
-  if (addedText && !sourceFont) {
-    const latin = { sans: "EditorSans", serif: "EditorSerif", mono: "EditorMono" }[family];
-    const bengali = family === "serif" ? "EditorBengaliSerif" : "EditorBengaliSans";
-    return `${latin}, ${bengali}, ${fontFamilyCss(family)}`;
+  const font = families[family];
+  const generic = font?.type || "sans";
+  if (!sourceFont && font && (addedText || !["sans", "serif", "mono"].includes(family))) {
+    const latin = font.css || font.file;
+    const bengali = generic === "serif" ? "EditorBengaliSerif" : "EditorBengaliSans";
+    return [...new Set([latin, "EditorScripts", bengali, fontFamilyCss(generic)])].join(", ");
   }
   if (sourceFont?.startsWith("Type3 (")) {
     const fallback = { sans: "Noto Sans", serif: "Noto Serif", mono: "Noto Sans Mono" }[family];
@@ -1447,9 +1450,9 @@ function fontFamilyCss(family, sourceFont, addedText = false) {
     const names = [documentFonts.get(sourceFont), sourceFont].filter(Boolean);
     return [...names.map(name => JSON.stringify(name)), fontFamilyCss(family)].join(", ");
   }
-  if (family === "serif") return "'Times New Roman', Georgia, serif";
-  if (family === "mono") return "'Courier New', Consolas, monospace";
-  return "Helvetica, Arial, sans-serif";
+  if (family === "serif") return "'Times New Roman', Georgia, EditorScripts, EditorBengaliSerif, serif";
+  if (family === "mono") return "'Courier New', Consolas, EditorScripts, EditorBengaliSans, monospace";
+  return "Helvetica, Arial, EditorScripts, EditorBengaliSans, sans-serif";
 }
 
 function buildCanvasFont(fontSize, family = "sans", bold = false, italic = false, sourceFont = null, fontWeight = null, addedText = false) {
@@ -1727,6 +1730,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const editor = document.createElement("div");
   editor.className = "inline-page-textarea";
   editor.contentEditable = "true";
+  editor.dir = "auto";
   editor.spellcheck = false;
   editor.addEventListener("paste", (event) => {
     event.preventDefault();
@@ -1877,25 +1881,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     formatSubrow.dataset.tab = activeTab;
     formatSubrow.innerHTML = "";
     if (activeTab === "weight") {
-      const weights = [
-        { label: "w100", weight: 100 },
-        { label: "w200", weight: 200 },
-        { label: "w300", weight: 300 },
-        { label: "w350", weight: 350 },
-        { label: "w400", weight: 400 },
-        { label: "w450", weight: 450 },
-        { label: "w500", weight: 500 },
-        { label: "w550", weight: 550 },
-        { label: "w600", weight: 600 },
-        { label: "w650", weight: 650 },
-        { label: "w700", weight: 700 },
-        { label: "w750", weight: 750 },
-        { label: "w800", weight: 800 },
-        { label: "w850", weight: 850 },
-        { label: "w900", weight: 900 },
-        { label: "w950", weight: 950 },
-      ];
-      weights.forEach((w) => {
+      weightOptions(fmt).forEach((w) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sub-pill";
@@ -1911,19 +1897,14 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         });
         formatSubrow.appendChild(btn);
       });
-      ["sans", "serif", "mono"].forEach((fam) => {
+      familyOptions(!styleOpts.addedText).forEach(({ key: fam, label }) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sub-pill";
-        btn.textContent = fam === "sans" ? "Sans" : fam === "serif" ? "Serif" : "Mono";
+        btn.textContent = label;
         btn.classList.toggle("active", fmt.fontFamily === fam);
         btn.addEventListener("pointerdown", (e) => e.preventDefault());
-        btn.addEventListener("click", () => {
-          fmt.fontFamily = fam;
-          fmt.sourceFont = "";
-          applyStyleToSelection("fontFamily", fontFamilyCss(fam, null, styleOpts.addedText), { fontFamily: fam, sourceFont: "" });
-          renderFormatSubrow();
-        });
+        btn.addEventListener("click", () => studio.chooseFamily(fam));
         formatSubrow.appendChild(btn);
       });
     } else if (activeTab === "size") {
