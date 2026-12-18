@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Editor · Five design samples</title>
+<style>
+@font-face{font-family:Flex;src:url(../fonts/editor/RobotoFlex.ttf);font-weight:100 1000}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f8;color:#171923;font:15px Flex,Arial,sans-serif}
+button,a{font:inherit;color:inherit;cursor:pointer;appearance:none;text-decoration:none;background:none;border:0;padding:0}
+button:focus-visible,a:focus-visible{outline:3px solid #4774ed;outline-offset:4px}
+header,.brand,nav,button,.label,.label b,.viewer{display:flex;align-items:center}
+header,.viewer{justify-content:space-between;gap:12px}
+main{max-width:1900px;margin:auto;padding:0 clamp(18px,3.4vw,70px) 42px}
+header{height:88px;border-bottom:1px solid #dde0e5;margin-bottom:32px}
+.brand{gap:11px;font-size:19px;letter-spacing:-.5px;font-weight:720}
+.logo{display:grid;place-items:center;width:34px;height:36px;color:white;background:#e62b3d;border-radius:10px}
+.brand span{margin-left:6px;border-left:1px solid #cbd0d7;padding:2px 0 2px 17px;color:#656b79;font-size:15px;font-weight:500;letter-spacing:0}
+nav{gap:3px;border:1px solid #dfe1e5;background:#e9ebef;padding:4px;border-radius:12px}
+button{gap:7px;border-radius:8px;font-size:14px;font-weight:565;height:34px;justify-content:center;padding:0 14px;color:#646978}
+button[aria-pressed=true],button:hover{color:#171923;background:white;box-shadow:0 1px 4px #141e3714}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 24px}
+.intro{align-self:center;padding:10px 8% 10px 0}
+.eyebrow{display:flex;gap:6px;margin-bottom:23px}
+.eyebrow i{display:block;width:23px;height:6px;border-radius:5px}
+h1{font-size:clamp(34px,3.35vw,68px);font-weight:715;margin:0;letter-spacing:-.049em;line-height:1.03}
+p{font-size:clamp(15px,1.1vw,20px);line-height:1.55;color:#606978;max-width:390px;margin:18px 0 0}
+.card{display:block;align-self:start;background:#fff;overflow:hidden;border-radius:14px;box-shadow:0 2px 8px #21304408,0 0 0 1px #11182711;transition:transform .15s,box-shadow .15s}
+.card:hover{transform:translateY(-3px);box-shadow:0 6px 20px #21304412,0 0 0 2px var(--tone)}
+.card img{display:block;width:100%;aspect-ratio:1.6;object-fit:cover;background:#eee}
+.label{border-top:1px solid #e4e6eb;padding:16px 17px;gap:13px}
+.label b{font-size:13px;font-weight:620;padding:5px 8px;border-radius:8px;color:var(--tone);background:color-mix(in srgb,var(--tone) 10%,white)}
+.label strong{font-size:17px;font-weight:655;letter-spacing:-.35px}
+.label small{display:block;color:#697081;margin-top:3px;font-size:13px}
+.label svg{margin-left:auto;color:#656d7a}
+.phone .grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:20px}
+.phone .intro{grid-column:1/-1;padding:0;display:flex;gap:16px;align-items:center}
+.phone .eyebrow,.phone br,.phone .label small{display:none}
+.phone h1{font-size:32px}
+.phone p{margin:0;max-width:none;font-size:15px}
+.phone .card img{aspect-ratio:390/844}
+.phone .label{padding:13px;gap:8px}
+.phone .label strong{font-size:15px}
+dialog{border:0;padding:0;max-width:none;max-height:none;width:100%;height:100dvh;background:#272931;overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}
+.viewer{height:48px;background:#17191f;color:#eee;padding:0 14px;flex:none}
+.viewer button{color:white;padding:0 9px}
+.viewer button:hover{background:#333642}
+.viewer nav{background:none;border:none}
+.viewer strong{font-size:14px;font-weight:540}
+.frame{flex:1;min-height:0;position:relative;display:grid;place-items:center}
+iframe{position:absolute;border:0;background:white;transform-origin:center}
+body:has(dialog[open]){overflow:hidden}
+@media(max-width:1080px){
+ .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .phone .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .phone .intro{display:block}.phone p{margin-top:10px}
+}
+@media(max-width:680px){
+ header{height:70px;margin-bottom:18px}.brand{font-size:16px;gap:6px}
+ .brand span,.eyebrow{display:none}
+ button{padding:0 10px;font-size:13px}
+ .grid{grid-template-columns:1fr;gap:18px}
+ .intro{padding-right:0}
+ h1{font-size:32px}br{display:none}p{margin-top:12px;font-size:15px}
+ .phone .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .phone .label{padding:9px;gap:5px}.phone .label b{padding:2px;background:none}
+ .phone .label svg,.viewer .hide-small,header button svg{display:none}
+ .phone .label strong{font-size:13px}
+ .viewer{padding:0 7px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="brand"><i class="logo"></i>PDF Editor<span>Design samples</span></div>
+ <nav aria-label="Screen size"><button data-screen="desktop" aria-pressed="true">Desktop</button><button data-screen="mobile" aria-pressed="false">Mobile</button></nav>
+</header>
+<div class="grid">
+ <div class="intro">
+  <div class="eyebrow"></div>
+  <h1>Five layouts.<br> One PDF.</h1>
+  <p>Open a design to edit the heading, try text styles and move between pages. Changes stay in the preview.</p>
+ </div>
+</div>
+</main>
+<dialog aria-label="Interactive design preview">
+ <div class="viewer"><button id="back">Gallery</button><strong></strong><nav><button id="prev" aria-label="Previous design"></button><button id="next" aria-label="Next design"></button></nav></div>
+ <div class="frame"><iframe title="Sample PDF editor"></iframe></div>
+</dialog>
+<script src="icons.js"></script>
+<script>
+const concepts=[
+  ['Classic Red','Page rail and vertical zoom','#df2637'],
+  ['Studio Blue','Top toolbar with labeled tools','#2461ee'],
+  ['Midnight','Dark canvas and compact controls','#7650c2'],
+  ['Focus','Floating toolbar and warm neutrals','#bc501c'],
+  ['Atlas','Vertical tools and a page filmstrip','#087c68']
+];
+const $=q=>document.querySelector(q);
+const dialog=$('dialog'), frame=$('iframe');
+let mode=innerWidth<650?'mobile':'desktop',current=0;
+$('.logo').innerHTML=icon('FilePenLine',21);
+$('#prev').innerHTML=icon('ChevronLeft');
+$('#next').innerHTML=icon('ChevronRight');
+$('#back').insertAdjacentHTML('afterbegin',icon('ArrowLeft'));
+concepts.forEach(([name,description,color],index)=>{
+  $('.eyebrow').insertAdjacentHTML('beforeend',`<i style="background:${color}"></i>`);
+  $('.grid').insertAdjacentHTML('beforeend',`<a class="card" style="--tone:${color}" href="editor.html?design=${index+1}">
+    <img alt="${name} editor preview"><div class="label"><b>0${index+1}</b><div><strong>${name}</strong><small>${description}</small></div>${icon('ArrowUpRight',20)}</div></a>`);
+});
+function showMode(next){
+  mode=next;
+  document.body.classList.toggle('phone',mode==='mobile');
+  document.querySelectorAll('[data-screen]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.screen===mode)));
+  document.querySelectorAll('.card img').forEach((im,i)=>im.src=`previews/${mode}-${i+1}.png`);
+}
+document.querySelectorAll('[data-screen]').forEach((b,i)=>{
+  b.insertAdjacentHTML('afterbegin',icon(i?'Smartphone':'Monitor',16));
+  b.onclick=()=>showMode(b.dataset.screen);
+});
+function fit(){
+  const box=$('.frame');
+  const phone=mode==='mobile';
+  const w=phone?390:Math.max(1180,box.clientWidth);
+  const h=phone?844:Math.max(740,box.clientHeight);
+  const ratio=Math.min(box.clientWidth/w,box.clientHeight/h,1);
+  Object.assign(frame.style,{width:w+'px',height:h+'px',transform:'scale('+ratio+')'});
+}
+function openDesign(index){
+  current=(index+5)%5;
+  $('.viewer strong').textContent='0'+(current+1)+'  /  '+concepts[current][0];
+  frame.src='editor.html?design='+(current+1);
+  if(!dialog.open)dialog.showModal();
+  fit();
+}
+document.querySelectorAll('.card').forEach((card,i)=>{
+  card.onclick=e=>{
+    if(e.ctrlKey||e.metaKey||e.shiftKey)return;
+    e.preventDefault();openDesign(i);
+  };
+});
+$('#prev').onclick=()=>openDesign(current-1);
+$('#next').onclick=()=>openDesign(current+1);
+$('#back').onclick=()=>dialog.close();
+dialog.onclose=()=>frame.src='about:blank';
+new ResizeObserver(fit).observe($('.frame'));
+showMode(mode);
+</script>
+</body>
+</html>
