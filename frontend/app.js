@@ -1,3 +1,4 @@
+import { setupStudio } from "/studio.js?v=1";
 import { setupImages } from "/images.js?v=1";
 import { setupSigning } from "/signing.js?v=4";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
@@ -10,6 +11,7 @@ const state = {
   pdfDoc: null,
   zoom: 1.0,
   fitWidth: true,
+  fitPage: true,
   pages: [],
   tool: "select",
   spacePanning: false,
@@ -447,10 +449,15 @@ for (const input of shapePicker.querySelectorAll("input")) {
 }
 
 // Tool switching
-toolsBar.addEventListener("click", (e) => {
+const quickTools = document.getElementById("quick-tools");
+const pageTools = [...toolsBar.querySelectorAll('[data-tool="whiteout"], [data-tool="redact"], [data-tool="crop"]')];
+toolsBar.addEventListener("click", chooseTool);
+quickTools.addEventListener("click", chooseTool);
+function chooseTool(e) {
   const btn = e.target.closest(".dock-btn");
   if (!btn) return;
   activeEditorSession?.commit();
+  if (compactLayout.matches) studio.show(false);
   const tool = btn.dataset.toolName || btn.dataset.tool;
 
   if (tool === "signature") {
@@ -486,7 +493,7 @@ toolsBar.addEventListener("click", (e) => {
       ? "Drag text to move it. Use Hand to scroll."
       : "Drag to move text · Shift + drag to select for copying");
   }
-});
+}
 
 function setActiveTool(tool) {
   images.stopPicking();
@@ -525,6 +532,15 @@ function updateLayerInteractivity(root = pagesContainer) {
 
 const compactLayout = matchMedia("(max-width: 900px)");
 const workspace = document.querySelector(".workspace");
+const studio = setupStudio({
+  compact: compactLayout,
+  addText: () => toolsBar.querySelector('[data-tool="text"]').click(),
+  apply: () => editDoneBtn.click(),
+  remove: () => editDeleteBtn.click(),
+});
+const ribbon = document.getElementById("ribbon");
+const zoomControls = document.getElementById("zoom-controls");
+const canvasArea = document.querySelector(".canvas-area");
 
 function syncSidebar() {
   const expanded = compactLayout.matches
@@ -540,8 +556,18 @@ function closeMobileSidebar() {
 
 function syncLayout() {
   closeMobileSidebar();
-  if (compactLayout.matches) workspace.after(pagePillBar);
-  else headerActions.before(pagePillBar);
+  if (compactLayout.matches) {
+    toolsBar.append(...pageTools);
+    backBtn.after(sidebarToggleBtn);
+    appShell.append(toolsBar, textFormatDock);
+    workspace.after(pagePillBar);
+    pagePillBar.append(zoomControls);
+  } else {
+    quickTools.append(...pageTools);
+    ribbon.append(sidebarToggleBtn, toolsBar, zoomControls);
+    canvasArea.append(pagePillBar);
+    document.getElementById("type-extra").append(textFormatDock);
+  }
 }
 
 compactLayout.addEventListener("change", syncLayout);
@@ -585,7 +611,11 @@ function fitZoom() {
   const css = getComputedStyle(viewportEl);
   const available = viewportEl.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
   const widest = visiblePages().reduce((width, idx) => Math.max(width, pageViewport(idx, 1).width), 1);
-  return Math.min(maxZoom, Math.max(1, available) / widest);
+  const widthZoom = Math.min(maxZoom, Math.max(1, available) / widest);
+  if (!state.fitPage) return widthZoom;
+  const height = viewportEl.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+  const tallest = visiblePages().reduce((h, idx) => Math.max(h, pageViewport(idx, 1).height), 1);
+  return Math.min(widthZoom, Math.max(1, height) / tallest);
 }
 
 function changeZoom(delta) {
@@ -599,7 +629,8 @@ function changeZoom(delta) {
 
 zoomInBtn.addEventListener("click", () => changeZoom(0.15));
 zoomOutBtn.addEventListener("click", () => changeZoom(-0.15));
-zoomLabel.addEventListener("click", () => changeZoom(0));
+zoomLabel.addEventListener("click", () => { state.fitPage = false; changeZoom(0); });
+document.getElementById("fit-page").onclick = () => { state.fitPage = true; changeZoom(0); };
 
 function scheduleRefit() {
   clearTimeout(resizeTimer);
@@ -906,6 +937,7 @@ async function loadPdfFile(file, requestId) {
   state.pages = pages;
   state.file = file;
   state.fitWidth = true;
+  state.fitPage = !compactLayout.matches;
   pageJumpInput.value = "1";
   searchBar.classList.add("hidden");
   searchInput.value = "";
@@ -1019,7 +1051,7 @@ async function renderThumbnails(focusIndex) {
 
     const actions = document.createElement("div");
     actions.className = "thumb-actions";
-    actions.innerHTML = `<span>#${pos + 1}</span>`;
+    actions.innerHTML = `<span>${String(pos + 1).padStart(2, "0")}</span>`;
 
     const btns = document.createElement("div");
     btns.className = "thumb-btns";
@@ -1494,13 +1526,8 @@ function extractRunsFromEditor(editor, baseFmt) {
           : st.fontStyle === "normal"
             ? false
             : cur.italic,
-      underline:
-        node.tagName === "U" ||
-        (st.textDecoration && st.textDecoration.includes("underline"))
-          ? true
-          : st.textDecoration === "none"
-            ? false
-            : cur.underline,
+      underline: node.tagName === "U" || (st.textDecorationLine ? st.textDecorationLine.includes("underline") : cur.underline),
+      strike: st.textDecorationLine ? st.textDecorationLine.includes("line-through") : cur.strike,
       color: rgbCssToHex(cssColor),
       alpha: cssAlpha(cssColor),
       bgColor: node !== editor && st.backgroundColor ? bgCssToHex(st.backgroundColor) : cur.bgColor,
@@ -1525,7 +1552,7 @@ function extractRunsFromEditor(editor, baseFmt) {
       prev.bold === r.bold &&
       (prev.fontWeight || (prev.bold ? 700 : 400)) === (r.fontWeight || (r.bold ? 700 : 400)) &&
       prev.italic === r.italic &&
-      prev.underline === r.underline &&
+      prev.underline === r.underline && prev.strike === r.strike &&
       Math.abs(prev.fontSize - r.fontSize) < 0.2 &&
       prev.sourceFont === r.sourceFont && prev.fontFamily === r.fontFamily
     ) {
@@ -1602,6 +1629,7 @@ function editorRun(run, base) {
     bold: weight >= 600,
     italic: run.italic ?? base.italic,
     underline: run.underline ?? base.underline,
+    strike: !!run.strike,
     color: run.color ?? base.color,
     alpha: run.alpha ?? base.alpha ?? 255,
     bgColor: run.bg_color ?? run.bgColor ?? null,
@@ -1678,6 +1706,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     bold: !!(styleOpts.bold || firstRunWeight >= 600 || Number(styleOpts.fontWeight) >= 600),
     italic: !!styleOpts.italic,
     underline: !!styleOpts.underline,
+    strike: !!styleOpts.strike,
     color: firstRun?.color || styleOpts.color || "#111827",
     alpha: firstRun?.alpha ?? styleOpts.alpha ?? 255,
     bgColor: styleOpts.bgColor || null,
@@ -1718,14 +1747,15 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editor.style.color = textPaint(fmt.color, fmt.alpha);
   editor.style.fontWeight = String(fmt.fontWeight);
   editor.style.fontStyle = fmt.italic ? "italic" : "normal";
-  editor.style.textDecoration = "none";
+  editor.style.textDecoration = initialText ? "none" : fmt.strike ? "line-through" : fmt.underline ? "underline" : "none";
 
   const hex = fmt.color.replace("#", "");
   const r = parseInt(hex.slice(0, 2), 16) || 0;
   const g = parseInt(hex.slice(2, 4), 16) || 0;
   const b = parseInt(hex.slice(4, 6), 16) || 0;
   const isLightText = (0.299 * r + 0.587 * g + 0.114 * b) > 170;
-  const defaultEditorBg = isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
+  const defaultEditorBg = styleOpts.originalPdfText || styleOpts.itemId ? "transparent" :
+    isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
   editor.style.background = fmt.bgColor || defaultEditorBg;
 
   const renderRunsToEditor = (runsList) => {
@@ -1741,7 +1771,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       if (run.bgColor) sp.style.backgroundColor = run.bgColor;
       sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
       sp.style.fontStyle = run.italic ? "italic" : "normal";
-      sp.style.textDecoration = run.underline ? "underline" : "none";
+      sp.style.textDecoration = run.strike ? "line-through" : run.underline ? "underline" : "none";
       const runPx = run.fontSize * 1.35 * state.zoom;
       sp.style.fontSize = `${runPx}px`;
       editor.appendChild(sp);
@@ -1781,9 +1811,13 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       while (decoration !== editor && !decoration.style.textDecorationLine && decoration.tagName !== "U") {
         decoration = decoration.parentElement;
       }
+      fmt.strike = decoration.style.textDecorationLine.includes("line-through");
       fmt.underline = decoration.tagName === "U" || decoration.style.textDecorationLine.includes("underline");
       fmtItalicBtn.classList.toggle("active", fmt.italic);
       fmtUnderlineBtn.classList.toggle("active", fmt.underline);
+      fmt.sourceFont = element.closest("[data-source-font]")?.dataset.sourceFont || "";
+      fmt.color = rgbCssToHex(computed.color);
+      studio.sync();
     }
   };
   document.addEventListener("selectionchange", saveSelection);
@@ -1829,7 +1863,18 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     }
   };
 
+  const alignText = alignment => {
+    fmt.alignment = alignment;
+    fmt.width = styleOpts.width || Math.min(0.4, 1 - normX);
+    wrap.style.width = fmt.width * 100 + "%";
+    editor.style.minWidth = "0";
+    editor.style.width = "100%";
+    editor.style.textAlign = alignment;
+  };
+
   const renderFormatSubrow = () => {
+    studio.sync();
+    formatSubrow.dataset.tab = activeTab;
     formatSubrow.innerHTML = "";
     if (activeTab === "weight") {
       const weights = [
@@ -1910,12 +1955,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         button.setAttribute("aria-pressed", String(fmt.alignment === alignment));
         button.onpointerdown = e => e.preventDefault();
         button.onclick = () => {
-          fmt.alignment = alignment;
-          fmt.width = styleOpts.width || Math.min(0.4, 1 - normX);
-          wrap.style.width = fmt.width * 100 + "%";
-          editor.style.minWidth = "0";
-          editor.style.width = "100%";
-          editor.style.textAlign = alignment;
+          alignText(alignment);
           renderFormatSubrow();
         };
         formatSubrow.appendChild(button);
@@ -2038,13 +2078,32 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     }
   };
 
-  // Switch top & bottom bars into Edit Formatting Mode
+  studio.bind(fmt, (key, value) => {
+    if (key === "alignment") alignText(value);
+    else if (key === "fontFamily") {
+      applyStyleToSelection(key, fontFamilyCss(value, null, styleOpts.addedText), { fontFamily: value, sourceFont: "" });
+    } else if (key === "fontSize") {
+      applyStyleToSelection(key, value * 1.35 * state.zoom + "px", { ptSize: String(value) });
+    } else if (key === "italic") applyStyleToSelection("fontStyle", value ? "italic" : "normal");
+    else if (key === "underline" || key === "strike") {
+      applyStyleToSelection("textDecoration", fmt.strike ? "line-through" : fmt.underline ? "underline" : "none");
+    }
+    else if (key === "color" && savedRange?.collapsed) {
+      // A palette choice with no selected range styles the full box.
+      editor.style.color = value;
+      editor.querySelectorAll("span,font").forEach(node => node.style.color = value);
+    } else applyStyleToSelection(key, String(value));
+    fmtBoldBtn.classList.toggle("active", fmt.bold);
+    fmtItalicBtn.classList.toggle("active", fmt.italic);
+    fmtUnderlineBtn.classList.toggle("active", fmt.underline);
+    renderFormatSubrow();
+  }, !styleOpts.addedText);
   toastEl.classList.add("hidden");
   headerActions.classList.add("hidden");
   editHeaderActions.classList.remove("hidden");
-  editDeleteBtn.classList.toggle("hidden", !onDelete);
+  editDeleteBtn.classList.toggle("hidden", !onDelete && !styleOpts.originalPdfText);
   toolsBar.classList.add("editing-text");
-  pagePillBar?.classList.add("hidden");
+  if (compactLayout.matches) pagePillBar?.classList.add("hidden");
   textFormatDock.classList.remove("hidden");
 
   fmtColorInput.value = fmt.color;
@@ -2077,6 +2136,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     applyStyleToSelection("fontStyle", fmt.italic ? "italic" : "normal");
   };
   const onUnderline = () => {
+    fmt.strike = false;
     fmt.underline = !fmt.underline;
     fmtUnderlineBtn.classList.toggle("active", fmt.underline);
     applyStyleToSelection("textDecoration", fmt.underline ? "underline" : "none");
@@ -2123,6 +2183,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     const target = e.target;
     if (
       backBtn.contains(target) ||
+      studio.contains(target) ||
       wrap.contains(target) ||
       textFormatDock.contains(target) ||
       editHeaderActions.contains(target)
@@ -2156,6 +2217,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     toolsBar.classList.remove("editing-text");
     if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
     activeEditorSession = null;
+    studio.bind(null);
     // End one-shot placement before an outside pointerdown reaches the page.
     if (state.tool === "text") setActiveTool("select");
     scheduleRefit();
@@ -2207,6 +2269,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     wrap.remove();
     cleanup();
     if (onDelete) onDelete();
+    else if (styleOpts.originalPdfText) onCommit("", { ...fmt, height: styleOpts.height, runs: [] });
   };
   editUndoBtn.onclick = () => document.execCommand("undo");
   editRedoBtn.onclick = () => document.execCommand("redo");
@@ -2426,6 +2489,7 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
       }
       ctx.fillStyle = textPaint(token.color || "#111827", token.alpha);
       ctx.fillText(token.text, x, y);
+      if (token.strike) ctx.fillRect(x, y + token.pxFont * .59, token.width, Math.max(1, token.pxFont * .06));
       if (token.underline) ctx.fillRect(x, y + token.pxFont, token.width, Math.max(1, token.pxFont * 0.07));
       height = Math.max(height, token.pxFont);
       x += token.width;
@@ -3671,8 +3735,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
     if (state.tool === "text") {
       e.preventDefault();
-      const style = { color: state.color, addedText: true };
-      spawnInlineTextarea(wrapper, nx, ny, "", state.size, style, (val, fmt) => {
+      const style = { ...studio.defaults, addedText: true };
+      spawnInlineTextarea(wrapper, nx, ny, "", style.fontSize, style, (val, fmt) => {
         if (!val.trim()) return;
         pushHistory();
         const id = uid();
@@ -4079,6 +4143,7 @@ function serializeRun(r) {
     bold: !!(r.bold || fontWeight >= 600),
     italic: !!r.italic,
     underline: !!r.underline,
+    strike: !!r.strike,
     color: r.color || "#111827",
     alpha: r.alpha ?? 255,
     bg_color: r.bgColor ?? r.bg_color ?? null,
@@ -4309,6 +4374,7 @@ coverApply.onclick = () => {
 
 // Export PDF
 exportBtn.addEventListener("click", () => {
+  activeEditorSession?.commit();
   const items = state.items.filter(it => it.kind === "redact" && !state.deleted.has(it.pageIndex));
   if (items.length) reviewCovers(items);
   else exportPdf(new Set());
@@ -4317,7 +4383,7 @@ exportBtn.addEventListener("click", () => {
 async function exportPdf(coverIds) {
   if (!state.file) return;
   exportBtn.disabled = true;
-  exportBtn.textContent = compactLayout.matches ? "…" : "Exporting...";
+  exportBtn.querySelector("span").textContent = "Exporting…";
 
   try {
     const pages = [];
@@ -4397,7 +4463,7 @@ async function exportPdf(coverIds) {
     showToast(`Export failed: ${err.message}`, 4000);
   } finally {
     exportBtn.disabled = !state.pdfDoc;
-    exportBtn.textContent = "Save";
+    exportBtn.querySelector("span").textContent = "Export PDF";
   }
 }
 
