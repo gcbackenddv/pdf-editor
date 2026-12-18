@@ -30,6 +30,7 @@ class TextRun(BaseModel):
     font_weight: int | None = Field(ge=100, le=1000, default=None)
     italic: bool = False
     underline: bool = False
+    strike: bool = False
     color: str = "#111827"
     alpha: int = Field(default=255, ge=0, le=255)
     bg_color: str | None = None
