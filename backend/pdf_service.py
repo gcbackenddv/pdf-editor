@@ -11,7 +11,9 @@ import pymupdf as fitz
 from backend.embedded_fonts import complete_face, embedded_fonts, font_names, installed_face
 from backend.editor_fonts import CUSTOM_FAMILIES, EDITOR_FAMILIES, editor_face
 from backend.models import EditRequest, TextOp, TextRun
-from backend.script_fonts import FONT_DIR, remove_redacted_tags, restore_script_lines, script_runs, tag_form
+from backend.script_fonts import FONT_DIR, remove_redacted_tags, script_runs, tag_form
+from backend.unicode_recovery import text_blocks
+from backend.text_streams import remove_isolated_text
 from backend.pdf_images import change_images, image_placements
 from backend.type3_fonts import outline_faces
 
@@ -198,6 +200,72 @@ def _type3_face(doc, xref):
     return family, weight if weight and 100 <= weight <= 1000 else None
 
 
+def _position_edited_lines(lines):
+    """Put appended replacement forms back beside their paragraph neighbours."""
+    if not any(line["logical"] for line in lines):
+        return lines
+    ordered = [line for line in lines if not line["logical"]]
+    for line in sorted((l for l in lines if l["logical"]), key=lambda l: l["baseline"]):
+        candidates = []
+        for i, other in enumerate(ordered):
+            if abs(line["font_size"] - other["font_size"]) > 1:
+                continue
+            if min(line["x1"], other["x1"]) <= max(line["x0"], other["x0"]):
+                continue
+            gap = line["baseline"] - other["baseline"]
+            if 0.5 * line["font_size"] <= abs(gap) <= 2.5 * line["font_size"]:
+                candidates.append((abs(gap), i + int(gap > 0)))
+        index = min(candidates)[1] if candidates else len(ordered)
+        ordered.insert(index, line)
+    return ordered
+
+
+def _replacement_band(rect, traces):
+    """Keep narrow text removal strips away from neighbouring glyphs.
+
+    Trace boxes report normalised heights, but MuPDF removes intersecting
+    glyphs using the font's full ascent and descent. On a sloped baseline
+    a single raised mark can reach well beyond the visible line.
+    """
+    center = (rect.y0 + rect.y1) / 2
+    top, bottom = rect.y0 - rect.height, rect.y1 + rect.height
+    target = False
+    for span in traces:
+        x0, y0, x1, y1 = span["bbox"]
+        if x1 <= rect.x0 or x0 >= rect.x1 or span["dir"] != (1, 0) or not span["chars"]:
+            continue
+        size = span["size"]
+        if y0 <= center <= y1:
+            if rect.height <= size * .75 and y0 <= rect.y0 and rect.y1 <= y1:
+                target = True
+            continue
+        if y0 > center:
+            edge = min(c[2][1] for c in span["chars"]) - span["ascender"] * size
+            bottom = min(bottom, edge - .1)
+        else:
+            edge = max(c[2][1] for c in span["chars"]) - span["descender"] * size
+            top = max(top, edge + .1)
+    if not target or bottom - top <= .1 or (top <= rect.y0 and bottom >= rect.y1):
+        return rect
+    height = min(rect.height, bottom - top)
+    y = min(max(top, rect.y0), bottom - height)
+    return fitz.Rect(rect.x0, y, rect.x1, y + height)
+
+
+def _source_geometry(item, page_rect):
+    """Keep the measured baseline in em, independent of browser zoom."""
+    box = fitz.Rect(item["x0"], item["y0"], item["x1"], item["y1"]) & page_rect
+    if box.is_empty or item["font_size"] <= 0:
+        return None
+    offset = (item["baseline"] - box.y0) / item["font_size"]
+    if not 0 <= offset <= 4:
+        return None
+    return dict(x=(box.x0 - page_rect.x0) / page_rect.width,
+                y=(box.y0 - page_rect.y0) / page_rect.height,
+                width=box.width / page_rect.width, height=box.height / page_rect.height,
+                baseline_offset=offset)
+
+
 def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
     """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -237,12 +305,11 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         if embedded_weight is not None:
                             font_weights[face] = embedded_weight
                         fonts[face] = encoded
-            raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
-            restore_script_lines(page, raw_dict["blocks"])
+            blocks = text_blocks(page)
             paragraphs_out = []
             raw_lines = []
 
-            for block in raw_dict.get("blocks", []):
+            for block in blocks:
                 if block.get("type") != 0:
                     continue
 
@@ -287,6 +354,8 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         {
                             "text": text,
                             "runs": line_runs,
+                            "logical": line.get("logical", False),
+                            "needs_review": line.get("needs_review", False),
                             "baseline": spans[0]["origin"][1],
                             "x0": x0,
                             "y0": y0,
@@ -303,6 +372,8 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                     )
 
             if raw_lines:
+                if group_paragraphs:
+                    raw_lines = _position_edited_lines(raw_lines)
                 # Group consecutive lines into paragraphs when style, alignment & spacing match
                 groups: list[list[dict]] = [[raw_lines[0]]]
                 for ln in raw_lines[1:]:
@@ -338,9 +409,12 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         if g_idx > 0 and merged_runs:
                             merged_runs.append({**merged_runs[-1], "text": "\n"})
                         merged_runs.extend(item["runs"])
+                    geometry = [_source_geometry(item, page.rect) for item in grp]
                     paragraphs_out.append(
                         {
                             "text": joined_text,
+                            "source_lines": geometry if all(geometry) else [],
+                            "needs_review": any(item["needs_review"] for item in grp),
                             "line_height": leading if leading and 0.5 <= leading <= 4 else None,
                             "runs": merged_runs,
                             "x": max(0.0, min(1.0, (gx0 - px0) / pw)),
@@ -379,9 +453,10 @@ def render_clean_page_png(
         page = doc[page_index]
         change_images(page, dict.fromkeys(image_indexes or ()))
         if rects:
+            traces = page.get_texttrace()
             for r in rects:
                 rect = _to_pdf_rect(page, r.x, r.y, r.width, r.height)
-                page.add_redact_annot(rect, fill=False)
+                page.add_redact_annot(_replacement_band(rect, traces), fill=False)
             page.apply_redactions(
                 images=fitz.PDF_REDACT_IMAGE_NONE,
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE,
@@ -589,7 +664,8 @@ def _insert_standard_line(page, rect, edit, resources):
     if not any(ext == "n/a" and name == run.source_font for _, ext, _, name, *_ in resources):
         return False
     font = fitz.Font(fontname)
-    baseline = rect.y0 + font.ascender * run.font_size
+    offset = edit.baseline_offset if edit.baseline_offset is not None else font.ascender
+    baseline = rect.y0 + offset * run.font_size
     if font.text_length(run.text, fontsize=run.font_size) > rect.width or baseline > rect.y1:
         return False
     page.insert_text((rect.x0, baseline), run.text, fontname=fontname, fontsize=run.font_size,
@@ -724,16 +800,23 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             remove_redacted_tags(doc[p_idx])
             doc[p_idx].apply_redactions()
 
-        replaced_pages: set[int] = set()
+        replaced_pages = {}
         for rep in req.text_replacements:
             if 0 <= rep.page_index < page_count:
-                page = doc[rep.page_index]
-                rect = _to_pdf_rect(page, rep.orig_x, rep.orig_y, rep.orig_width, rep.orig_height)
-                page.add_redact_annot(rect, fill=False)
-                replaced_pages.add(rep.page_index)
-        for p_idx in replaced_pages:
-            remove_redacted_tags(doc[p_idx])
-            doc[p_idx].apply_redactions(
+                replaced_pages.setdefault(rep.page_index, []).append(rep)
+        for p_idx, replacements in replaced_pages.items():
+            page = doc[p_idx]
+            traces = page.get_texttrace()
+            bands = [_replacement_band(_to_pdf_rect(page, rep.orig_x, rep.orig_y,
+                                                    rep.orig_width, rep.orig_height), traces)
+                     for rep in replacements]
+            if (len(bands) == 1 and p_idx not in redacted_pages
+                    and not page.first_annot and remove_isolated_text(page, bands[0], traces)):
+                continue
+            for band in bands:
+                page.add_redact_annot(band, fill=False)
+            remove_redacted_tags(page)
+            page.apply_redactions(
                 images=fitz.PDF_REDACT_IMAGE_NONE,
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE,
             )
@@ -766,6 +849,13 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                     rep, resources, embedded, outline_names, outlines, families, line_height
                 )
                 text_rect = fitz.Rect(rect)
+                # Let an unlocked single line absorb differences between browser
+                # and PDF advances without wrapping onto the line underneath.
+                if (rep.auto_width and rep.alignment == "left" and "\n" not in rep.new_text
+                        and rep.height * ph < 2 * rep.font_size):
+                    text_rect.x1 = min(pw, text_rect.x1 + rep.font_size)
+                if rep.baseline_offset is not None and rep.runs[0].source_font:
+                    baseline = rep.baseline_offset
                 html_baseline = 0.8 + (line_height - 1) / 2
                 text_rect.y0 += (baseline - html_baseline) * rep.runs[0].font_size
                 _insert_sized_html(page, text_rect, content, rep.runs, css=css, archive=archive)
