@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
-  <link rel="stylesheet" href="/styles.css?v=52" />
-  <link rel="stylesheet" href="/studio.css?v=5" />
+  <link rel="stylesheet" href="/styles.css?v=60" />
+  <link rel="stylesheet" href="/studio.css?v=13" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,7 +34,7 @@
         <button id="undo-btn" class="icon-btn" title="Undo" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg></button>
         <button id="redo-btn" class="icon-btn" title="Redo" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg></button>
         <button id="delete-item-btn" class="icon-btn hidden" title="Delete Selected" disabled>🗑</button>
-        <button id="search-toggle-btn" class="icon-btn" title="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></button>
+        <button id="search-toggle-btn" class="icon-btn" title="Search PDF" aria-label="Search PDF" aria-expanded="false" aria-controls="search-bar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></button>
 
       </div>
 
@@ -53,19 +53,13 @@
       </button>
     </header>
 
-    <!-- Search Bar (Ctrl+F / 🔍) -->
-    <div id="search-bar" class="search-bar hidden">
-      <input id="search-input" type="text" placeholder="Search text in PDF..." />
-      <span id="search-count" class="search-count">0 matches</span>
-      <button id="search-prev-btn" aria-label="Previous match" class="pill-btn">↑</button>
-      <button id="search-next-btn" aria-label="Next match" class="pill-btn">↓</button>
-      <button id="search-close-btn" aria-label="Close search" class="pill-btn">✕</button>
-    </div>
-
     <!-- Main Workspace -->
     <div class="workspace">
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-header">
+          <span class="inspector-icon" aria-hidden="true">
+            <svg class="dock-icon" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4"/></svg>
+          </span>
           <span>Pages</span>
           <span id="page-count-badge" class="badge">0</span>
         </div>
@@ -109,29 +103,49 @@
       </main>
       </div>
       <div id="inspector" class="hidden">
+        <section id="search-bar" role="search" aria-label="Search PDF" class="search-bar hidden">
+          <div class="search-heading">
+            <span class="inspector-icon" aria-hidden="true"><svg class="dock-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg></span>
+            <h2 class="inspector-title">Search PDF</h2>
+          </div>
+          <input id="search-input" type="text" aria-label="Search text in PDF" placeholder="Search text in PDF…" autocomplete="off" spellcheck="false">
+          <span id="search-count" role="status">0 matches</span>
+          <button id="search-prev-btn" class="icon-btn" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+          </button>
+          <button id="search-next-btn" class="icon-btn" aria-label="Next match" title="Next match (Enter)" disabled>
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button id="search-close-btn" class="icon-btn" aria-label="Close search" title="Close search (Esc)">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </section>
         <div id="panel-actions">
-          <section id="crop-controls" class="hidden">
-            <strong>Crop page</strong>
-            <p>Drag to select the area to keep, then click OK.</p>
-            <div class="crop-buttons">
-              <button id="cancel-crop" class="pill-btn">Cancel</button>
-              <button id="apply-crop" class="pill-btn" disabled>OK</button>
+          <section id="crop-controls" class="inspector-panel hidden" aria-labelledby="crop-title">
+            <div class="inspector-header">
+              <span class="inspector-icon" aria-hidden="true"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg></span>
+              <h2 id="crop-title">Crop page</h2>
+              <button id="apply-crop" class="inspector-done" disabled><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>OK</button>
             </div>
-            <button id="reset-crop" class="pill-btn">Reset crop</button>
-          </section>
-          <section id="whiteout-help" class="hidden">
-            <strong>Whiteout</strong>
-            <p>Drag over the area to cover. Select the box to match the page color.</p>
+            <p class="inspector-hint">Drag over the part of the page you want to keep, then select OK.</p>
+            <div class="inspector-actions crop-buttons">
+              <button id="cancel-crop"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>Cancel</button>
+              <button id="reset-crop"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6m-6 0a9 9 0 1 1 .6 6"/></svg>Reset crop</button>
+            </div>
           </section>
         </div>
         <fieldset id="quality">
-          <legend>Quality</legend>
+          <legend class="inspector-header"><span class="inspector-icon"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></span><span class="inspector-title">Export quality</span></legend>
           <label><input type="radio" name="quality" value="low"><span>Low Quality<small>Smaller images, more compact file</small></span></label>
           <label><input type="radio" name="quality" value="medium"><span>Medium Quality<small>Balanced image quality and file size</small></span></label>
           <label><input type="radio" name="quality" value="high" checked><span>High Quality<small>Keep original image quality</small></span></label>
         </fieldset>
       <aside id="studio" aria-label="Text styles">
-        <div class="studio-title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16"/><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"/><path d="M9 20h6"/></svg> Text styles<button id="styles-close" title="Close styles"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+        <div class="inspector-header">
+          <span class="inspector-icon" aria-hidden="true"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 7V4h16v3M9 20h6"/></svg></span>
+          <h2>Text styles</h2>
+          <button id="styles-close" aria-label="Close styles" title="Close styles"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
         <div class="studio-scroll">
           <fieldset id="type-controls">
             <label>Font<select id="type-family"></select></label>
@@ -141,17 +155,35 @@
               <div>Formatting<div class="type-group"><button data-format="bold" title="Bold"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></svg></button><button data-format="italic" title="Italic"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></svg></button><button data-format="underline" title="Underline"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></svg></button><button data-format="strike" title="Strikethrough"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/></svg></button></div></div>
             </div>
             <div>Alignment<div class="type-group"><button data-align="left" title="Align Left"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/></svg></button><button data-align="center" title="Align Center"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/></svg></button><button data-align="right" title="Align Right"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/></svg></button><button data-align="justify" title="Align Justify"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/></svg></button></div></div>
-            <div>Text color<div id="type-palette"></div>
-              <label class="type-hex"><input type="color" id="type-color"><span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/></svg></label>
+            <div>List
+              <div class="type-list">
+                <div class="type-group" role="group" aria-label="List type">
+                  <button type="button" data-list="bullets" aria-controls="type-list-style" aria-haspopup="listbox" title="Bulleted list" aria-label="Bulleted list"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg></button>
+                  <button type="button" data-list="numbers" aria-controls="type-list-style" aria-haspopup="listbox" title="Numbered list" aria-label="Numbered list"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></svg></button>
+                </div>
+                <select id="type-list-style" aria-label="List style"></select>
+              </div>
+            </div>
+            <div class="type-colors">Text color<div class="type-palette" id="type-palette"></div>
+              <label class="type-hex"><input type="color" id="type-color" aria-label="Custom text color"><span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/></svg></label>
+            </div>
+            <div class="type-colors">Text background color<div class="type-palette" id="type-bg-palette"></div>
+              <label class="type-hex"><input type="color" id="type-bg-color" aria-label="Custom text background color"><span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/></svg></label>
             </div>
           </fieldset>
-          <button id="type-remove"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> Delete text</button>
-          <div id="type-extra"></div>
+          <div id="type-actions" hidden>
+            <button id="type-copy" title="Copy formatted text box"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>Copy</button>
+            <button id="type-duplicate" title="Duplicate text box"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="14" height="14" rx="2"/><path d="M14 3H5a2 2 0 0 0-2 2v9m8 0h6m-3-3v6"/></svg>Duplicate</button>
+            <button id="type-remove" title="Delete text" aria-label="Delete text"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
+          </div>
+          <button id="type-paste" hidden><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>Paste text box</button>
         </div>
-        <div class="studio-footer"><button id="type-apply"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Done</span></button></div>
+        <div class="studio-footer"><button id="type-apply" class="inspector-done"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span>Done</span></button></div>
       </aside>
         <div id="download-panel">
-          <label title="Rename download"><input id="download-name" aria-label="Download filename" spellcheck="false">
+          <label title="Rename download">
+            <svg class="download-file-icon" width="19" height="21" viewBox="0 0 56 64" fill="none" aria-hidden="true"><use href="#pdf-mark"/></svg>
+            <input id="download-name" aria-label="Download filename" spellcheck="false">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 16 13-13 4 4-13 13H4zM14 6l4 4"/></svg>
           </label>
         </div>
@@ -218,53 +250,143 @@
       </div>
     </template>
 
+    <nav id="sign-dock" class="inspector-panel hidden" aria-label="Signing tools">
+      <div class="inspector-header">
+        <span class="inspector-icon" aria-hidden="true"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg></span>
+        <h2>Sign</h2>
+        <button class="inspector-done" id="sign-done"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Done</button>
+      </div>
+      <div class="inspector-actions sign-actions">
+        <button data-sign="sign"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg>Sign</button>
+        <button data-sign="stamp"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14M3 17h18v-3l-6-2c-1-2 1-4 1-6a4 4 0 0 0-8 0c0 2 2 4 1 6l-6 2z"/></svg>Stamp</button>
+        <button data-sign="date"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 10h18m-13 5h2m4 0h2"/></svg>Date</button>
+      </div>
+    </nav>
     <div id="image-tools" role="toolbar" aria-label="Image tools" class="hidden">
-      <div class="image-actions">
-        <button data-image="add">+ Add image</button>
-        <button data-image="next" title="Select the next image on this page">Next image</button>
-        <span id="image-hint">Select a picture on the page</span>
-        <div id="image-options" class="hidden">
-          <button data-image="replace">Replace</button>
-          <button data-image="crop">Crop</button>
-          <button data-image="rotate">Rotate 90°</button>
-          <button data-image="flipX" title="Flip horizontally">Flip H</button>
-          <button data-image="flipY" title="Flip vertically">Flip V</button>
-          <button data-image="lock" aria-pressed="true">Lock ratio</button>
+      <div class="inspector-header">
+        <span class="inspector-icon" aria-hidden="true">
+          <svg class="dock-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        </span>
+        <h2>Image</h2>
+        <button class="inspector-done" data-image="done">
+          <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Done
+        </button>
+      </div>
+      <span id="image-hint">Select a picture on the page or add a new image.</span>
+      <div id="image-options" class="hidden">
+        <canvas id="image-preview" width="560" height="320" role="img" aria-label="Selected image preview"></canvas>
+        <div class="image-actions">
+          <button data-image="replace">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18m-4-4 4 4-4 4M21 17H3m4 4-4-4 4-4"/></svg>Replace
+          </button>
+          <button data-image="crop">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v13q0 2 2 2h13M3 6h13q2 0 2 2v13"/></svg>Crop
+          </button>
+          <button data-image="background" title="Remove a plain or paper background">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 18 12-12 3 3L6 21H3zM11 10l3 3M5 3v6M2 6h6m11 7v6m-3-3h6M19 2v3m-1.5-1.5h3"/></svg>
+            <span>Remove background</span>
+          </button>
+        </div>
+        <div class="image-actions image-transform" role="group" aria-label="Transform">
+          <button class="image-lock" data-image="lock" aria-pressed="true" title="Keep proportions when resizing">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5m2 6a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/></svg>Lock ratio
+          </button>
+          <button class="image-lock" data-image="lock-position" aria-pressed="false" title="Prevent dragging this image">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0"/><path class="lock-shackle" d="M16 7v3"/></svg>Lock image
+          </button>
+          <button data-image="rotate">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6m6 0a9 9 0 1 0-.6 6"/></svg>Rotate 90°
+          </button>
+          <button data-image="flipX" aria-pressed="false" title="Flip horizontally">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3m0 5v2m0 5v3M8 5 2 19h6zM16 5l6 14h-6z"/></svg>Flip H
+          </button>
+          <button data-image="flipY" aria-pressed="false" title="Flip vertically">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3m5 0h2m5 0h3M5 8l14-6v6zM5 16l14 6v-6z"/></svg>Flip V
+          </button>
+        </div>
+        <div class="inspector-sliders">
           <label>Opacity <input id="image-opacity" type="range" min="5" max="100" value="100">
             <output for="image-opacity">100%</output>
           </label>
-          <button data-image="duplicate">Duplicate</button>
-          <button data-image="copy">Copy to pages</button>
-          <button data-image="download">Download PNG</button>
-          <button data-image="reset">Restore original</button>
-          <button data-image="delete">Delete</button>
+        </div>
+        <div class="image-actions">
+          <button data-image="duplicate">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4q0-2-2-2H4Q2 2 2 4v9q0 2 2 2h1"/></svg>Duplicate
+          </button>
+          <button data-image="copy">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l5 5v13H5zM14 3v6h6M9 15h7m-3-3 3 3-3 3"/></svg>Copy to pages
+          </button>
+          <button data-image="download" title="Download PNG">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Save PNG
+          </button>
+          <button data-image="delete">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7"/></svg>Delete
+          </button>
+          <button data-image="reset" hidden>
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6m-6 0a9 9 0 1 1 .6 6"/></svg>Restore original
+          </button>
         </div>
       </div>
-      <button data-image="done">Done</button>
+      <div class="image-actions">
+        <button data-image="add">
+          <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add image
+        </button>
+        <button data-image="next" title="Select the next image on this page">Next image
+          <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
     </div>
     <dialog id="image-crop" aria-labelledby="image-crop-title">
       <form method="dialog">
-        <h2 id="image-crop-title">Crop image</h2>
-        <canvas id="image-crop-preview"></canvas>
-        <div class="crop-sliders">
-          <label>Left <input name="left" type="range" min="0" max="95"></label>
-          <label>Right <input name="right" type="range" min="0" max="95"></label>
-          <label>Top <input name="top" type="range" min="0" max="95"></label>
-          <label>Bottom <input name="bottom" type="range" min="0" max="95"></label>
+        <div class="inspector-header">
+          <span class="inspector-icon" aria-hidden="true">
+            <svg class="dock-icon" viewBox="0 0 24 24"><path d="M7 3v14h14M3 7h14v14"/></svg>
+          </span>
+          <h2 id="image-crop-title">Crop image</h2>
+          <button type="button" id="image-crop-reset">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6m-6 0a9 9 0 1 1 .6 6"/></svg>Reset
+          </button>
+        </div>
+        <p class="inspector-hint" id="crop-guide">Drag to select an area. Move the box, drag its edges or use the sliders.</p>
+        <div class="crop-workspace">
+          <div class="crop-stage">
+            <canvas id="image-crop-preview" role="img" aria-label="Crop preview" aria-describedby="crop-guide"></canvas>
+            <div class="crop-mask" aria-hidden="true"></div>
+            <div class="crop-frame" aria-hidden="true">
+              <span data-edge="n"></span><span data-edge="e"></span>
+              <span data-edge="s"></span><span data-edge="w"></span>
+              <span data-edge="nw"></span><span data-edge="ne"></span>
+              <span data-edge="se"></span><span data-edge="sw"></span>
+            </div>
+          </div>
+        </div>
+        <div class="crop-sliders inspector-sliders">
+          <label>Left <input id="crop-left" name="left" type="range" min="0" max="95"><output for="crop-left">0%</output></label>
+          <label>Right <input id="crop-right" name="right" type="range" min="0" max="95"><output for="crop-right">0%</output></label>
+          <label>Top <input id="crop-top" name="top" type="range" min="0" max="95"><output for="crop-top">0%</output></label>
+          <label>Bottom <input id="crop-bottom" name="bottom" type="range" min="0" max="95"><output for="crop-bottom">0%</output></label>
         </div>
         <div class="crop-actions">
-          <button type="button" id="image-crop-reset">Reset</button>
           <button value="cancel">Cancel</button>
-          <button value="apply">Apply crop</button>
+          <button value="apply"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Apply crop</button>
         </div>
       </form>
     </dialog>
 
-    <div id="cover-tools" class="hidden" role="toolbar" aria-label="Whiteout and Redact">
-      <button id="cover-search">Find &amp; redact</button>
-      <button id="cover-sample">Pick page color</button>
-      <label id="cover-label-field">Label <input id="cover-label" maxlength="120" placeholder="Optional label"></label>
-      <button id="cover-copy">Copy to pages</button>
+    <div id="cover-tools" class="inspector-panel hidden" role="toolbar" aria-labelledby="cover-tool-title">
+      <div class="inspector-header">
+        <span class="inspector-icon" id="cover-icon" aria-hidden="true"></span>
+        <h2 id="cover-tool-title"></h2>
+        <button class="inspector-done" id="cover-done"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Done</button>
+      </div>
+      <p id="cover-hint" class="inspector-hint"></p>
+      <div class="inspector-actions cover-buttons">
+        <button id="cover-search"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zm-2 5 6 6"/></svg>Find &amp; redact</button>
+        <button id="cover-color" title="Change fill color"><span>Fill color</span><output></output></button>
+        <button id="cover-sample"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5m-3-3 4-4M5 20l-2 1 1-4 9-9 3 3-9 9z"/></svg><span>Pick page color</span></button>
+        <label id="cover-label-field">Label<input id="cover-label" maxlength="120" placeholder="Optional label"></label>
+        <button id="cover-copy"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8h12v13H9zM15 5V3H3v12h2"/></svg>Copy to pages</button>
+      </div>
     </div>
     <dialog id="cover-dialog" aria-labelledby="cover-title">
       <h2 id="cover-title"></h2>
@@ -277,11 +399,22 @@
       <div class="cover-actions"><button id="cover-cancel">Cancel</button><button id="cover-apply"></button></div>
     </dialog>
 
-    <!-- Bottom Tool Dock (matches reference image 4) -->
+    <!-- Drawing controls move between the desktop inspector and the mobile dock. -->
     <div id="shape-options" class="shape-options hidden">
       <div class="shape-panel">
-        <button id="shape-done" title="Done" aria-label="Finish editing">✓</button>
-        <section><strong id="shape-type-label">Shape Type</strong>
+        <div class="inspector-header">
+          <span class="inspector-icon" id="paint-icon" aria-hidden="true"></span>
+          <h2 id="paint-title"></h2>
+          <button class="inspector-done" id="shape-done" title="Finish editing">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg>Done
+          </button>
+        </div>
+        <div class="paint-preview" role="img" aria-label="Stroke preview">
+          <svg viewBox="0 0 264 88" aria-hidden="true">
+            <path id="paint-sample" d="M30 60C63 53 105 3 115 21S52 92 121 54Q178 15 162 42C127 94 192 24 194 45S214 51 234 39" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <section><strong id="shape-type-label">Shape type</strong>
           <div id="shape-kind" role="radiogroup" aria-label="Shape">
             <label title="Line">
               <input type="radio" name="shape-kind" value="line" aria-label="Line">
@@ -313,29 +446,24 @@
             </label>
           </div>
         </section>
-        <section><strong id="stroke-color-label">Stroke Color</strong>
-          <div class="shape-colors" data-property="color" role="group" aria-label="Stroke color">
-            <button type="button" class="custom-color" title="Custom stroke color" aria-label="Custom stroke color" aria-haspopup="dialog"></button>
-          </div>
+        <section class="paint-colors" data-property="color">
+          <strong id="stroke-color-label">Stroke color</strong>
+          <button class="no-color" data-color="" title="No stroke" aria-label="No stroke"></button>
+          <button class="custom-color" title="Custom stroke color" aria-label="Custom stroke color" aria-haspopup="dialog"></button>
+          <div class="shape-colors" role="group" aria-label="Stroke color"></div>
         </section>
-        <section><strong>Fill Color</strong>
-          <div class="shape-colors" data-property="fillColor" role="group" aria-label="Fill color">
-            <button type="button" class="custom-color" title="Custom fill color" aria-label="Custom fill color" aria-haspopup="dialog"></button>
-          </div>
+        <section class="paint-colors" data-property="fillColor">
+          <strong>Fill color</strong>
+          <button class="no-color" data-color="" title="No fill" aria-label="No fill"></button>
+          <button class="custom-color" title="Custom fill color" aria-label="Custom fill color" aria-haspopup="dialog"></button>
+          <div class="shape-colors" role="group" aria-label="Fill color"></div>
         </section>
-        <div class="shape-sliders">
+        <div class="inspector-sliders">
           <label>Thickness <input id="shape-width" type="range" min="1" max="50" step="0.5"><output for="shape-width"></output></label>
           <label>Opacity <input id="shape-opacity" type="range" min="5" max="100"><output for="shape-opacity"></output></label>
         </div>
       </div>
     </div>
-    <nav id="sign-dock" class="hidden" aria-label="Signing tools">
-      <strong>Signing tools</strong>
-      <button data-sign="sign"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg>Sign</button>
-      <button data-sign="stamp"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14M3 17h18v-3l-6-2c-1-2 1-4 1-6a4 4 0 0 0-8 0c0 2 2 4 1 6l-6 2z"/></svg>Stamp</button>
-      <button data-sign="date"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 10h18m-13 5h2m4 0h2"/></svg>Date</button>
-      <button id="sign-done" class="save-link">Done</button>
-    </nav>
     <nav class="bottom-dock" id="tools-bar">
       <button class="dock-btn active" data-tool="select" title="Drag to move text or items · Shift + drag to select text">
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 14 10-7 1-3.5 6z"/></svg>
@@ -393,11 +521,11 @@
       <div class="format-mainrow">
         <button type="button" class="fmt-circle active" data-tab="weight" title="Font Weight & Family">Tt</button>
         <button type="button" class="fmt-circle" data-tab="size" title="Font Size">Aa</button>
-        <button type="button" class="fmt-circle" data-tab="color" title="Text Color">A≡</button>
-        <button type="button" class="fmt-circle" data-tab="bg" title="Background Color" aria-label="Background Color"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
         <button type="button" class="fmt-circle" data-tab="align" title="Text alignment" aria-label="Text alignment">☰</button>
         <button type="button" class="fmt-circle" data-tab="bullets" title="Bulleted List" aria-label="Bulleted List"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></svg></button>
         <button type="button" class="fmt-circle" data-tab="numbers" title="Numbered List" aria-label="Numbered List"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></svg></button>
+        <button type="button" class="fmt-circle" data-tab="color" title="Text Color">A≡</button>
+        <button type="button" class="fmt-circle" data-tab="bg" title="Text background color" aria-label="Text background color"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
         <label class="fmt-color-ring" title="Custom Color">
           <input id="fmt-color-input" type="color" value="#111827" />
         </label>
@@ -449,12 +577,27 @@
       </section>
       <section id="sig-import">
         <h3 id="sig-import-title">Import image</h3>
-        <label class="sig-source">Gallery <input type="file" accept="image/*" id="sig-gallery"></label>
-        <label class="sig-source">Camera <input type="file" accept="image/*" capture="environment" id="sig-camera"></label>
+        <div class="sig-sources">
+          <label class="sig-source">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            Gallery <input type="file" accept="image/*" id="sig-gallery">
+          </label>
+          <label class="sig-source">
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
+            Camera <input type="file" accept="image/*" capture="environment" id="sig-camera">
+          </label>
+        </div>
         <img id="sig-photo" alt="Selected image preview" hidden>
-        <label id="sig-background" hidden>
-          <input type="checkbox" id="sig-remove-background" checked> Remove background
-        </label>
+        <div class="sig-photo-actions">
+          <label id="sig-background" hidden>
+            <input type="checkbox" id="sig-remove-background" checked> Remove background
+          </label>
+          <button type="button" id="sig-crop" aria-haspopup="dialog" aria-controls="image-crop" hidden>
+            <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14"/></svg>
+            Crop
+          </button>
+        </div>
+        <div id="sig-adjustments" hidden></div>
         <p id="sig-error" role="status"></p>
       </section>
       <fieldset id="sig-colors">
@@ -475,6 +618,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=70"></script>
+  <script type="module" src="/app.js?v=82"></script>
 </body>
 </html>
