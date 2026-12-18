@@ -81,6 +81,23 @@ def test_added_text_retains_run_weights_families_and_italics():
             for r in lines[1]["runs"] if r["text"].strip()] == styles
 
 
+@pytest.mark.parametrize("target", [0, 1])
+def test_duplicated_text_keeps_original_font_baseline_and_line_spacing(target):
+    raw = _make_pdf("F1", _sample_font())
+    line, = extract_text_lines(raw)["pages"][0]["lines"]
+    run, = line["runs"]
+    copy = dict(line, page_index=target, font_page=0, text="AB\nAB", runs=[dict(run, text="AB\nAB")],
+                y=.5, height=.45, width=.5, baseline_offset=1.1, line_height=1.6)
+    request = EditRequest(texts=[copy], blank_pages=[dict(width=300, height=160)] if target else [])
+    with fitz.open(stream=apply_edits(raw, request)) as doc:
+        spans = [span for page in doc for block in page.get_text("dict")["blocks"]
+                 for row in block["lines"] for span in row["spans"]]
+        assert [s["text"] for s in spans] == ["AB", "AB", "AB"]
+        # MuPDF reports the PostScript name on HTML-inserted spans.
+        assert all(s["font"] == "EditorTestSampleSans-Bold" and s["size"] == 18 for s in spans[1:])
+        assert [s["origin"][1] for s in spans] == pytest.approx([60, 80 + 1.1 * 18, 80 + 2.7 * 18], abs=.02)
+
+
 def test_added_text_wraps_only_at_explicit_width_or_page_edge():
     edit = dict(page_index=0, x=.1, y=.6, width=.22, height=.35, text="New title",
                 font_size=16, font_family="serif", font_weight=850, italic=True)
