@@ -198,3 +198,14 @@ def test_missing_letter_found_on_another_page_sharing_the_same_subset(monkeypatc
         assert span["font"] == "EditorTestSampleSans-Bold"
         assert saved[0].get_text().strip() == "CAB"
         assert saved[1].get_text().strip() == "C"
+
+
+def test_struck_text_stays_searchable_with_a_line_across_the_glyphs():
+    run = dict(text="Studio", font_size=16, strike=True, source_font="Helvetica")
+    edit = dict(page_index=0, x=.1, y=.6, width=.8, height=.3, text="Studio", runs=[run])
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[edit]))
+    with fitz.open(stream=saved) as doc:
+        word, = doc[0].search_for("Studio")
+        assert any(d["rect"].width > word.width * .9
+                   and word.y0 < d["rect"].y0 < word.y1
+                   for d in doc[0].get_drawings())
