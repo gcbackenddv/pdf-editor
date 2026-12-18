@@ -7,6 +7,7 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from backend import embedded_fonts
+from backend.editor_fonts import EDITOR_FAMILIES
 from backend.models import EditRequest
 from backend.pdf_service import apply_edits, extract_text_lines
 
@@ -209,3 +210,46 @@ def test_struck_text_stays_searchable_with_a_line_across_the_glyphs():
         assert any(d["rect"].width > word.width * .9
                    and word.y0 < d["rect"].y0 < word.y1
                    for d in doc[0].get_drawings())
+
+
+@pytest.mark.parametrize("family", ["montserrat", "nunito", "raleway", "playfair", "lora", "jetbrains"])
+def test_new_editor_font_embedded_for_added_and_replaced_text(family):
+    style = dict(font_family=family, font_weight=550, italic=True, font_size=14)
+    box = dict(page_index=0, x=.1, width=.8, height=.2)
+    added = dict(box, y=.65, text="Added", **style)
+    replaced = dict(box, y=.2, orig_x=.09, orig_y=.2, orig_width=.4, orig_height=.22,
+                    new_text="Edited", runs=[dict(text="Edited", **style)])
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[added], text_replacements=[replaced]))
+    with fitz.open(stream=saved) as doc:
+        spans = [s for b in doc[0].get_text("dict")["blocks"]
+                 for line in b["lines"] for s in line["spans"]]
+        assert {s["text"] for s in spans} == {"Added", "Edited"}
+        assert all(family in s["font"].lower() and "550" in s["font"] and s["flags"] & 2
+                   for s in spans)
+
+
+@pytest.mark.parametrize("family", sorted(EDITOR_FAMILIES))
+def test_multilingual_add_and_replace_round_trip(family):
+    samples = ["বাংলা যুক্তাক্ষর পরীক্ষা", "مرحبا بالعالم", "हिन्दी नमस्ते क्षत्रिय"]
+    box = dict(page_index=0, x=.1, width=.85, height=.13, font_size=13, font_family=family)
+    edits = [dict(box, y=.50 + i*.23, text=text) for i, text in enumerate(samples[1:])]
+    replace = dict(box, y=.22, orig_x=.09, orig_y=.2, orig_width=.4, orig_height=.22,
+                   new_text=samples[0], runs=[dict(text=samples[0], source_font="Helvetica",
+                                                  font_family=family, font_size=13)])
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=edits, text_replacements=[replace]))
+    lines = extract_text_lines(saved, False)["pages"][0]["lines"]
+    assert [line["text"] for line in lines] == samples
+    with fitz.open(stream=saved) as doc:
+        trace = doc[0].get_texttrace()
+        assert all(any(name in span["font"] for span in trace) for name in ("Bengali", "Arabic", "Devanagari"))
+        assert all(glyph[1] != 0 for span in trace for glyph in span["chars"])
+
+
+def test_redaction_removes_shaped_text_and_its_logical_copy():
+    box = dict(page_index=0, x=.1, y=.6, width=.8, height=.25)
+    text = "বাংলা যুক্তাক্ষর"
+    saved = apply_edits(_make_pdf("helv"), EditRequest(texts=[dict(box, text=text)]))
+    redacted = apply_edits(saved, EditRequest(redactions=[box]))
+    with fitz.open(stream=redacted) as doc:
+        for xref in range(1, doc.xref_length()):
+            assert b"ActualText" not in (doc.xref_stream(xref) or b"")
