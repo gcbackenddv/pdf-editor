@@ -83,8 +83,12 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
   border:1px solid var(--border); border-radius:9px; margin-top:7px; background:white; font:515 14px Studio,sans-serif;
 }
 #type-controls select { padding:0 7px; cursor:pointer; text-overflow:ellipsis }
-.type-pair { display:grid; grid-template-columns:1.23fr 1fr; gap:10px }
+.type-pair { display:grid; grid-template-columns:40% minmax(0, 1fr); gap:10px }
 .type-pair label { min-width:0 }
+#studio .type-pair button { min-width:0; padding:0 3px }
+#studio .type-size button { min-width:24px }
+#studio .type-pair svg { width:15px }
+#type-weight { font-variant-numeric:tabular-nums }
 #type-size { width:100%; min-width:0; border:none; appearance:textfield; text-align:center; font-size:14px; font-weight:530; color:var(--text) }
 #type-size::-webkit-inner-spin-button { appearance:none }
 .type-group { background:var(--surface-2); margin-top:7px; display:flex; padding:3px; border-radius:9px; gap:3px }
