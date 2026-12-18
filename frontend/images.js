@@ -33,15 +33,39 @@ export function setupImages({
   function register(pages) {
     for (const page of pages) {
       for (const { index, transform, ...box } of page.images || []) {
-        const id = "pdf-image-" + page.page_index + "-" + index;
+        const id = copyId(page.page_index, index);
         catalog.set(id, {
           id, kind: "image", pageIndex: page.page_index, imageIndex: index,
           source: id, transform, ...box,
         });
       }
     }
+    syncCopies();
     state.imagesReady = true;
     return originals();
+  }
+
+  // Copies have independent placements but share the original decoded pixels.
+  function syncCopies() {
+    for (const [id, item] of catalog) {
+      if (item.pageIndex >= state.pdfDoc.numPages) catalog.delete(id);
+    }
+    const sources = new Map();
+    for (const item of catalog.values()) {
+      if (!sources.has(item.pageIndex)) sources.set(item.pageIndex, []);
+      sources.get(item.pageIndex).push(item);
+    }
+    state.pages.forEach(({source_page}, pageIndex) => {
+      if (source_page == null) return;
+      for (const item of sources.get(source_page) || []) {
+        const id = copyId(pageIndex, item.imageIndex);
+        catalog.set(id, { ...item, id, pageIndex });
+      }
+    });
+  }
+
+  function copyId(pageIndex, imageIndex) {
+    return "pdf-image-" + pageIndex + "-" + imageIndex;
   }
 
   function originals() {
@@ -446,7 +470,7 @@ export function setupImages({
   }
 
   return {
-    register, reset, originals, removals, inPlace, changes, markChanged, isOriginal,
+    register, reset, syncCopies, copyId, originals, removals, inPlace, changes, markChanged, isOriginal,
     draw, sync, operations, open, chooseFile, finish,
     stopPicking: () => { picking = false; }, picking: () => picking,
   };
