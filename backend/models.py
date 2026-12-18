@@ -16,6 +16,7 @@ class CropBox(BaseModel):
 
 
 class BlankPage(BaseModel):
+    source_page: int | None = Field(default=None, ge=0)
     width: float = Field(gt=0, allow_inf_nan=False)
     height: float = Field(gt=0, allow_inf_nan=False)
 
@@ -167,6 +168,7 @@ class CleanPageRequest(BaseModel):
 
 
 class EditRequest(BaseModel):
+    quality: Literal["low", "medium", "high"] = "high"
     blank_pages: list[BlankPage] = Field(default_factory=list)
     page_order: list[int] | None = None
     pages: list[PageOp] = Field(default_factory=list)
