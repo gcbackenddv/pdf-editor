@@ -1,7 +1,10 @@
+from hashlib import sha256
 from pathlib import Path
+import re
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
@@ -128,4 +131,17 @@ def pdf_apply(
 
 
 if FRONTEND_DIR.exists():
+    @app.get("/", include_in_schema=False)
+    @app.get("/index.html", include_in_schema=False)
+    def editor_page() -> HTMLResponse:
+        # Keep markup and its styles/scripts in sync even during local edits.
+        def versioned(match: re.Match) -> str:
+            name = match[1]
+            digest = sha256((FRONTEND_DIR / name).read_bytes()).hexdigest()[:16]
+            return f"/{name}?v={digest}"
+
+        html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+        html = re.sub(r"/(styles\.css|studio\.css|app\.js)\?v=\d+", versioned, html)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
