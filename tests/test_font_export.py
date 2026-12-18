@@ -253,3 +253,82 @@ def test_redaction_removes_shaped_text_and_its_logical_copy():
     with fitz.open(stream=redacted) as doc:
         for xref in range(1, doc.xref_length()):
             assert b"ActualText" not in (doc.xref_stream(xref) or b"")
+
+
+def test_source_geometry_keeps_variable_spacing_and_indents():
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=300)
+        for x, y in [(42, 50), (30, 69), (30, 92)]:
+            page.insert_text((x, y), "Original text", fontsize=12)
+        raw = doc.tobytes()
+    paragraph, = extract_text_lines(raw)["pages"][0]["lines"]
+    geometry = paragraph["source_lines"]
+    assert [line["x"] * 300 for line in geometry] == pytest.approx([42, 30, 30])
+    assert [line["y"] * 300 + line["baseline_offset"] * 12 for line in geometry] == pytest.approx([50, 69, 92])
+
+
+@pytest.mark.parametrize("fontname", ["helv", "F1"])
+def test_export_uses_measured_baseline_even_if_face_metrics_differ(fontname):
+    raw = _make_pdf(fontname, _sample_font() if fontname == "F1" else None)
+    line, = extract_text_lines(raw)["pages"][0]["lines"]
+    run, = line["runs"]
+    op = dict(line, page_index=0, new_text="BA", runs=[dict(run, text="BA")],
+              baseline_offset=1.12, width=.7,
+              **{"orig_" + k: line[k] for k in ("x", "y", "width", "height")})
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[op]))) as doc:
+        span = doc[0].get_text("dict")["blocks"][0]["lines"][0]["spans"][0]
+        assert span["origin"][1] == pytest.approx(line["y"] * 160 + 1.12 * 18, abs=.01)
+
+
+def test_narrow_replacement_protects_raised_marks_in_the_next_row():
+    from backend.pdf_service import _replacement_band
+
+    strip = fitz.Rect(20, 98, 130, 102)
+    target = dict(bbox=(20, 93, 130, 107), dir=(1, 0), size=12,
+                  ascender=1.8, descender=-.6, chars=[(1, 1, (25, 102), ())])
+    below = dict(target, bbox=(20, 110, 130, 126),
+                 chars=[(2, 2, (35, 121), ()), (3, 3, (40, 125), ())])
+    band = _replacement_band(strip, [target, below])
+    assert band.y1 < 121 - 1.8 * 12
+    assert band.intersects(fitz.Rect(target["bbox"]))
+    assert _replacement_band(strip, [target]) == strip
+    assert _replacement_band(strip, [target, dict(below, bbox=(150, 110, 200, 126))]) == strip
+
+
+@pytest.mark.parametrize("text", ["বাংলা", "مرحبا"])
+def test_reopen_replacement_appended_after_an_unrelated_paragraph(text):
+    with fitz.open() as doc:
+        page = doc.new_page(width=320, height=300)
+        page.insert_text((25, 45), "First line", fontsize=12)
+        page.insert_text((25, 65), "Before", fontsize=12)
+        page.insert_text((25, 170), "Separate", fontsize=12)
+        raw = doc.tobytes()
+    original = extract_text_lines(raw, False)["pages"][0]["lines"][1]
+    replacement = dict(original, page_index=0, new_text=text, width=.65,
+                       runs=[dict(original["runs"][0], text=text)],
+                       **{"orig_" + k: original[k] for k in ("x", "y", "width", "height")})
+    saved = apply_edits(raw, EditRequest(text_replacements=[replacement]))
+    groups = extract_text_lines(saved)["pages"][0]["lines"]
+    assert [group["text"] for group in groups] == ["First line\n" + text, "Separate"]
+
+
+def test_isolated_edit_leaves_other_page_commands_byte_identical():
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=240)
+        page.insert_font(fontname="helv")
+        stream = doc.get_new_xref()
+        doc.update_object(stream, "<<>>")
+        target = b"q BT 20 190 Td (Old) Tj ET Q"
+        untouched = b"q BT 20 150.129 Td (Stay) Tj 1 0 0 1 60.25 150.129 Tm (here) Tj ET Q"
+        doc.update_stream(stream, b"BT /helv 12 Tf ET\n" + target + b"\n" + untouched + b"\n")
+        page.set_contents(stream)
+        raw = doc.tobytes()
+    line = extract_text_lines(raw, False)["pages"][0]["lines"][0]
+    op = dict(line, page_index=0, new_text="New", width=.5,
+              runs=[dict(line["runs"][0], text="New")],
+              **{"orig_" + k: line[k] for k in ("x", "y", "width", "height")})
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[op]))) as saved:
+        assert untouched in saved[0].read_contents()
+        assert "Old" not in saved[0].get_text()
+        assert "New" in saved[0].get_text()
+        assert "Stay" in saved[0].get_text()
