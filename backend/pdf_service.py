@@ -1095,15 +1095,19 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 deleted_indices.add(pop.page_index)
                 continue
             page = doc[pop.page_index]
-            if pop.crop is not None:
-                c = pop.crop
-                crop_rect = _to_pdf_rect(page, c.x, c.y, c.width, c.height)
-                # Intersect with existing mediaBox to keep valid bounds
-                crop_rect = crop_rect & page.mediabox
-                if not crop_rect.is_empty:
-                    page.set_cropbox(crop_rect)
             if pop.rotate_delta % 360 != 0:
                 page.set_rotation((page.rotation + pop.rotate_delta) % 360)
+            if pop.crop is not None:
+                # The selection is relative to the displayed, rotated page.
+                # set_cropbox expects unrotated coordinates in the original media.
+                c = pop.crop
+                visible = _to_pdf_rect(page, c.x, c.y, c.width, c.height) & page.rect
+                if visible.is_empty:
+                    raise ValueError("Crop must overlap the page.")
+                box = page.cropbox
+                rect = visible * page.derotation_matrix
+                rect += (box.x0, box.y0, box.x0, box.y0)
+                page.set_cropbox(rect & box)
 
         # 7. Page Reorder & Deletion
         if req.page_order is not None:
