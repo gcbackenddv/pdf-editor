@@ -406,7 +406,7 @@ def _runs_to_html(pieces, alignment, line_height) -> str:
         else:
             weight = "bold" if (r.bold or (r.font_weight is not None and r.font_weight >= 600)) else "normal"
         style = "italic" if r.italic else "normal"
-        deco = "underline" if r.underline else "none"
+        deco = "line-through" if r.strike else "underline" if r.underline else "none"
         escaped = html_lib.escape(text).replace("\n", "<br/>")
         color = r.color
         if r.alpha != 255:
@@ -555,7 +555,7 @@ def _insert_standard_line(page, rect, edit, resources):
     if len(edit.runs) != 1 or edit.alignment != "left":
         return False
     run = edit.runs[0]
-    if (run.underline or run.bg_color or not run.text.isascii() or not run.text.isprintable()
+    if (run.underline or run.strike or run.bg_color or not run.text.isascii() or not run.text.isprintable()
             or not run.source_font):
         return False
     fontname = _resolve_pymupdf_font(run.font_family, run.bold or (run.font_weight or 0) >= 600, run.italic)
