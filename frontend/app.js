@@ -1,6 +1,6 @@
 import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
 import { setupStudio } from "/studio.js?v=4";
-import { setupImages } from "/images.js?v=1";
+import { setupImages } from "/images.js?v=2";
 import { setupSigning } from "/signing.js?v=4";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
@@ -12,7 +12,8 @@ const state = {
   pdfDoc: null,
   zoom: 1.0,
   fitWidth: true,
-  fitPage: true,
+  fitPage: false,
+  initialFit: true,
   pages: [],
   tool: "select",
   spacePanning: false,
@@ -73,6 +74,7 @@ const deleteItemBtn = document.getElementById("delete-item-btn");
 const zoomOutBtn = document.getElementById("zoom-out-btn");
 const zoomInBtn = document.getElementById("zoom-in-btn");
 const zoomLabel = document.getElementById("zoom-label");
+const printBtn = document.getElementById("print-btn");
 const exportBtn = document.getElementById("export-btn");
 
 const searchToggleBtn = document.getElementById("search-toggle-btn");
@@ -100,6 +102,11 @@ function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
 
+// Appended pages are serializable descriptors, never PDF.js page proxies.
+function sourceIndex(index) {
+  return state.pages[index]?.source_page ?? index;
+}
+
 function blankPages() {
   return state.pages.slice(state.pdfDoc.numPages);
 }
@@ -118,11 +125,14 @@ function restoreHistory(snapshot) {
     JSON.stringify(rotations) !== JSON.stringify(state.rotations);
   state.rotations = rotations;
   state.crops = crops;
-  state.items = imagesReady ? items : [...images.originals(), ...items];
   if (layoutChanged) {
     state.pages = state.pages.slice(0, state.pdfDoc.numPages).concat(blanks);
     state.pageOrder = pageOrder;
     state.deleted = new Set(deleted);
+    images.syncCopies();
+  }
+  state.items = imagesReady ? items : [...images.originals(), ...items];
+  if (layoutChanged) {
     refreshPageList(current);
   }
 }
@@ -450,10 +460,7 @@ for (const input of shapePicker.querySelectorAll("input")) {
 }
 
 // Tool switching
-const quickTools = document.getElementById("quick-tools");
-const pageTools = [...toolsBar.querySelectorAll('[data-tool="whiteout"], [data-tool="redact"], [data-tool="crop"]')];
 toolsBar.addEventListener("click", chooseTool);
-quickTools.addEventListener("click", chooseTool);
 function chooseTool(e) {
   const btn = e.target.closest(".dock-btn");
   if (!btn) return;
@@ -500,6 +507,9 @@ function setActiveTool(tool) {
   images.stopPicking();
   if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
   state.tool = tool;
+  document.getElementById("crop-controls").classList.toggle("hidden", tool !== "crop");
+  document.getElementById("whiteout-help").classList.toggle("hidden", tool !== "whiteout");
+  if (!compactLayout.matches) studio.show(tool === "editText" || tool === "text");
   state.hoveredLineKey = null;
   document.querySelectorAll(".dock-btn").forEach((b) => {
     const t = b.dataset.toolName || b.dataset.tool;
@@ -555,18 +565,45 @@ function closeMobileSidebar() {
   syncSidebar();
 }
 
+const zoomRange = document.getElementById("zoom-range");
+const downloadName = document.getElementById("download-name");
+const toolPanels = ["image-tools", "cover-tools", "shape-options"].map(id => {
+  const panel = document.getElementById(id);
+  const home = document.createComment(id);
+  panel.before(home);
+  return {panel, home};
+});
+
+document.getElementById("reset-crop").onclick = () => {
+  const index = visiblePages()[currentPageIndex()];
+  if (!state.crops[index]) return;
+  pushHistory();
+  delete state.crops[index];
+  redrawAllOverlays();
+};
+
+document.getElementById("rotate-page-btn").onclick = () => {
+  rotatePage(visiblePages()[currentPageIndex()]);
+};
+
 function syncLayout() {
   closeMobileSidebar();
   if (compactLayout.matches) {
-    toolsBar.append(...pageTools);
+    for (const {panel, home} of toolPanels) home.after(panel);
+    document.getElementById("styles-toggle").before(exportBtn);
+    sidebarEl.querySelector(".page-actions").append(printBtn);
     backBtn.after(sidebarToggleBtn);
     appShell.append(toolsBar, textFormatDock);
     workspace.after(pagePillBar);
     pagePillBar.append(zoomControls);
   } else {
-    quickTools.append(...pageTools);
-    ribbon.append(sidebarToggleBtn, toolsBar, zoomControls);
-    canvasArea.append(pagePillBar);
+    document.getElementById("panel-actions").append(...toolPanels.map(t => t.panel));
+    document.getElementById("download-panel").append(exportBtn);
+    document.getElementById("main-header").append(printBtn);
+    ribbon.append(toolsBar);
+    document.getElementById("header-actions").prepend(sidebarToggleBtn);
+    canvasArea.append(pagePillBar, zoomControls);
+    studio.show(["editText", "text"].includes(state.tool) || !!document.querySelector(".inline-editor-wrap"));
     document.getElementById("type-extra").append(textFormatDock);
   }
 }
@@ -594,9 +631,9 @@ let resizeTimer;
 let scrollFrame;
 
 function scaledPage(index, scale) {
-  const page = state.pages[index];
+  const page = state.pages[sourceIndex(index)];
   const delta = state.rotations[index] || 0;
-  if (index < state.pdfDoc.numPages) {
+  if (sourceIndex(index) < state.pdfDoc.numPages) {
     return page.getViewport({ scale, rotation: (page.rotate + delta) % 360 });
   }
   const { width, height } = page;
@@ -610,7 +647,8 @@ function pageViewport(index, zoom) {
 
 function fitZoom() {
   const css = getComputedStyle(viewportEl);
-  const available = viewportEl.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+  const available = Math.min(viewportEl.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+    compactLayout.matches || !state.initialFit ? Infinity : 860);
   const widest = visiblePages().reduce((width, idx) => Math.max(width, pageViewport(idx, 1).width), 1);
   const widthZoom = Math.min(maxZoom, Math.max(1, available) / widest);
   if (!state.fitPage) return widthZoom;
@@ -621,6 +659,7 @@ function fitZoom() {
 
 function changeZoom(delta) {
   if (!state.pdfDoc || activeEditorSession) return;
+  state.initialFit = false;
   state.fitWidth = delta === 0;
   if (delta) {
     state.zoom = Math.min(maxZoom, Math.max(Math.min(0.25, fitZoom()), state.zoom + delta));
@@ -628,6 +667,14 @@ function changeZoom(delta) {
   renderPages();
 }
 
+zoomRange.addEventListener("input", () => {
+  if (!state.pdfDoc || activeEditorSession) {
+    zoomRange.value = Math.round(state.zoom * 100);
+    return;
+  }
+  const delta = Number(zoomRange.value) / 100 - state.zoom;
+  if (delta) changeZoom(delta);
+});
 zoomInBtn.addEventListener("click", () => changeZoom(0.15));
 zoomOutBtn.addEventListener("click", () => changeZoom(-0.15));
 zoomLabel.addEventListener("click", () => { state.fitPage = false; changeZoom(0); });
@@ -709,6 +756,13 @@ pageJumpInput.addEventListener("keydown", event => {
 prevPageBtn.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) - 1));
 nextPageBtn.addEventListener("click", () => jumpToPageNumber(Number(pageJumpInput.value) + 1));
 
+function showDocument(visible) {
+  emptyStateEl.classList.toggle("hidden", visible);
+  for (const control of [backBtn, printBtn, pagePillBar, zoomControls, document.getElementById("inspector")]) {
+    control.classList.toggle("hidden", !visible);
+  }
+}
+
 backBtn?.addEventListener("click", () => {
   if (activeEditorSession) {
     activeEditorSession.cancel();
@@ -725,13 +779,15 @@ backBtn?.addEventListener("click", () => {
   images.reset();
   state.items = [];
   state.pdfDoc = null;
+  releasePrintFrame?.();
   state.file = null;
   state.selectedId = null;
   setActiveTool("select");
   thumbnailsList.innerHTML = "";
-  emptyStateEl.classList.remove("hidden");
-  pagePillBar?.classList.add("hidden");
-  backBtn.classList.add("hidden");
+  showDocument(false);
+  clearTimeout(showToast._timer);
+  toastEl.classList.add("hidden");
+  downloadName.value = "";
   fileNameEl.textContent = "PDF Editor";
   exportBtn.disabled = true;
 });
@@ -866,8 +922,21 @@ signDone.addEventListener("click", endSigning);
 
 // Load PDF
 let openRequest = 0;
-pdfUpload.addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
+pdfUpload.addEventListener("change", () => openFile(pdfUpload.files[0]));
+emptyStateEl.addEventListener("dragover", event => {
+  event.preventDefault();
+  emptyStateEl.classList.add("dragging");
+});
+emptyStateEl.addEventListener("dragleave", event => {
+  if (!emptyStateEl.contains(event.relatedTarget)) emptyStateEl.classList.remove("dragging");
+});
+emptyStateEl.addEventListener("drop", event => {
+  event.preventDefault();
+  emptyStateEl.classList.remove("dragging");
+  openFile(event.dataTransfer.files[0]);
+});
+
+async function openFile(file) {
   if (!file) return;
   try {
     await loadPdfFile(file, ++openRequest);
@@ -877,7 +946,7 @@ pdfUpload.addEventListener("change", async (e) => {
   } finally {
     pdfUpload.value = "";
   }
-});
+}
 
 async function fetchTextBlocks(file) {
   try {
@@ -938,12 +1007,15 @@ async function loadPdfFile(file, requestId) {
   state.pages = pages;
   state.file = file;
   state.fitWidth = true;
-  state.fitPage = !compactLayout.matches;
+  state.fitPage = false;
+  state.initialFit = true;
   pageJumpInput.value = "1";
   searchBar.classList.add("hidden");
   searchInput.value = "";
   searchCount.textContent = "0 matches";
   fileNameEl.textContent = file.name;
+  downloadName.value = file.name.replace(/\.pdf$/i, "");
+  document.querySelector('#quality input[value="high"]').checked = true;
   state.pageOrder = Array.from({ length: state.pdfDoc.numPages }, (_, i) => i);
   state.rotations = {};
   state.deleted = new Set();
@@ -960,9 +1032,7 @@ async function loadPdfFile(file, requestId) {
   hideAnnotToolbar();
   hideTextSelectionMenu();
 
-  emptyStateEl.classList.add("hidden");
-  backBtn?.classList.remove("hidden");
-  pagePillBar?.classList.remove("hidden");
+  showDocument(true);
   exportBtn.disabled = false;
   pageJumpInput.disabled = false;
 
@@ -1002,6 +1072,30 @@ addPageBtn.addEventListener("click", () => {
   showToast(`Added blank page ${pos + 2}`);
 });
 
+document.getElementById("duplicate-page-btn").onclick = () => {
+  activeEditorSession?.commit();
+  const position = currentPageIndex();
+  const from = visiblePages()[position];
+  if (from == null) return;
+  pushHistory();
+  const source = sourceIndex(from);
+  const { width, height } = source >= state.pdfDoc.numPages ? state.pages[from] : scaledPage(source, 1);
+  const pageIndex = state.pages.push({
+    width, height, source_page: source < state.pdfDoc.numPages ? source : null,
+  }) - 1;
+  state.pageOrder.splice(state.pageOrder.indexOf(from) + 1, 0, pageIndex);
+  state.rotations[pageIndex] = state.rotations[from] || 0;
+  if (state.crops[from]) state.crops[pageIndex] = { ...state.crops[from] };
+  images.syncCopies();
+  for (const item of state.items.filter(it => it.pageIndex === from)) {
+    const id = item.imageIndex == null ? uid() : images.copyId(pageIndex, item.imageIndex);
+    state.items.push({ ...structuredClone(item), id, pageIndex });
+  }
+  closeMobileSidebar();
+  refreshPageList(position + 1);
+  showToast("Page duplicated");
+};
+
 function removePage(index) {
   activeEditorSession?.commit();
   const pages = visiblePages();
@@ -1016,17 +1110,32 @@ function removePage(index) {
 
 removePageBtn.addEventListener("click", () => removePage(visiblePages()[currentPageIndex()]));
 
+async function rotatePage(origIdx) {
+  if (origIdx == null) return;
+  activeEditorSession?.commit();
+  pushHistory();
+  for (const item of state.items) {
+    if (item.pageIndex !== origIdx || !["redact", "image"].includes(item.kind)) continue;
+    Object.assign(item, rotateCoverRect(item, 90));
+    if (item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
+  }
+  state.rotations[origIdx] = ((state.rotations[origIdx] || 0) + 90) % 360;
+  renderPages();
+  await renderThumbnails();
+}
+
 async function renderThumbnails(focusIndex) {
   thumbnailsList.innerHTML = "";
   const pages = visiblePages();
   removePageBtn.disabled = pages.length <= 1;
   pageCountBadge.textContent = String(pages.length);
-  pageTotalLabel.textContent = `/ ${pages.length}`;
+  pageJumpInput.style.setProperty("--page-digits", String(pages.length).length);
+  pageTotalLabel.textContent = `/${pages.length}`;
   pageJumpInput.max = String(pages.length);
 
   for (let pos = 0; pos < pages.length; pos++) {
     const origIdx = pages[pos];
-    const page = state.pages[origIdx];
+    const page = state.pages[sourceIndex(origIdx)];
     const viewport = scaledPage(origIdx, 0.24);
 
     const card = document.createElement("div");
@@ -1060,17 +1169,7 @@ async function renderThumbnails(focusIndex) {
     const rotBtn = document.createElement("button");
     rotBtn.textContent = "↻";
     rotBtn.title = "Rotate 90°";
-    rotBtn.onclick = async () => {
-      pushHistory();
-      for (const item of state.items) {
-        if (item.pageIndex !== origIdx || !["redact", "image"].includes(item.kind)) continue;
-        Object.assign(item, rotateCoverRect(item, 90));
-        if (item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
-      }
-      state.rotations[origIdx] = ((state.rotations[origIdx] || 0) + 90) % 360;
-      renderPages();
-      await renderThumbnails();
-    };
+    rotBtn.onclick = () => rotatePage(origIdx);
 
     const upBtn = document.createElement("button");
     upBtn.textContent = "↑";
@@ -1105,7 +1204,7 @@ async function renderThumbnails(focusIndex) {
     thumbnailsList.append(card);
     if (Number(pageJumpInput.value) === pos + 1) card.setAttribute("aria-current", "page");
     if (pos === focusIndex) card.scrollIntoView({ block: "nearest" });
-    if (origIdx >= state.pdfDoc.numPages) continue;
+    if (sourceIndex(origIdx) >= state.pdfDoc.numPages) continue;
     try {
       await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
     } catch (error) {
@@ -1142,6 +1241,8 @@ function renderPages() {
   const y = rect ? (view.top - rect.top) / rect.height : 0;
   const fit = fitZoom();
   if (state.fitWidth) state.zoom = fit;
+  zoomRange.min = Math.max(1, Math.floor(Math.min(0.25, fit) * 100));
+  zoomRange.value = Math.round(state.zoom * 100);
   zoomLabel.textContent = Math.round(state.zoom * 100) + "%";
   zoomInBtn.disabled = state.zoom >= maxZoom;
   zoomOutBtn.disabled = state.zoom <= Math.min(0.25, fit);
@@ -1192,7 +1293,7 @@ function renderPages() {
 
 async function paintPage(wrapper, signal) {
   const origIdx = Number(wrapper.dataset.page);
-  const page = state.pages[origIdx];
+  const page = state.pages[sourceIndex(origIdx)];
   const viewport = pageViewport(origIdx, state.zoom);
   // Limit each canvas on high-density displays and large PDF sheets.
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5,
@@ -1220,7 +1321,7 @@ async function paintPage(wrapper, signal) {
   wrapper.append(pdfCanvas, overlayCanvas, textLayerDiv);
 
   const context = pdfCanvas.getContext("2d");
-  if (origIdx >= state.pdfDoc.numPages) {
+  if (sourceIndex(origIdx) >= state.pdfDoc.numPages) {
     context.fillStyle = "#fff";
     context.fillRect(0, 0, pdfCanvas.width, pdfCanvas.height);
   } else {
@@ -1347,7 +1448,7 @@ textSelectionMenu.addEventListener("click", (e) => {
     const minY = Math.min(...selData.rects.map((r) => r.y));
     const maxX = Math.max(...selData.rects.map((r) => r.x + r.width));
     const maxY = Math.max(...selData.rects.map((r) => r.y + r.height));
-    const lines = (state.textLinesByPage[selData.pageIndex] || []).filter(line =>
+    const lines = (state.textLinesByPage[sourceIndex(selData.pageIndex)] || []).filter(line =>
       selData.rects.some(r => r.x < line.x + line.width && line.x < r.x + r.width &&
         r.y < line.y + line.height && line.y < r.y + r.height));
     const runs = selectedPdfRuns(lines, selData.text);
@@ -2063,6 +2164,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     }
   };
 
+  if (!compactLayout.matches) studio.show(true);
   studio.bind(fmt, (key, value) => {
     if (key === "alignment") alignText(value);
     else if (key === "fontFamily") {
@@ -2314,7 +2416,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
 const cleanRenders = new WeakMap();
 
 function originalParagraph(pageIdx, rect) {
-  return state.textLinesByPage[pageIdx]?.find(line =>
+  return state.textLinesByPage[sourceIndex(pageIdx)]?.find(line =>
     line.x === rect.x && line.y === rect.y && line.width === rect.width && line.height === rect.height);
 }
 
@@ -2332,7 +2434,7 @@ function cleanPageImage(pdfCanvas, pageIdx, sourceRect = null) {
   if (sourceRect) rects.push(sourceRect);
   const removed = images.removals(pageIdx);
   const payload = JSON.stringify({
-    page_index: pageIdx,
+    page_index: sourceIndex(pageIdx),
     rotation_delta: state.rotations[pageIdx] || 0,
     scale: Math.min(8, Math.max(0.11, pdfCanvas.width / parseFloat(pdfCanvas.style.width) * 1.35 * state.zoom)),
     rects: rects.map(rect => removalRect(pageIdx, rect)),
@@ -2716,7 +2818,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
 
   // Highlight only the currently hovered untouched text line in editText mode
   if (state.tool === "editText" && activeEditorSession?.pageIdx !== pageIdx) {
-    const lines = state.textLinesByPage[pageIdx] || [];
+    const lines = state.textLinesByPage[sourceIndex(pageIdx)] || [];
     lines.forEach((ln, idx) => {
       if (findReplacedItemForLine(pageIdx, ln)) return;
       const key = `${pageIdx}:${idx}`;
@@ -3129,7 +3231,7 @@ function resizeTextItem(item, start, dx, dy) {
 }
 
 function findExistingTextLine(pageIdx, nx, ny, touchPad = 0) {
-  const lines = state.textLinesByPage[pageIdx] || [];
+  const lines = state.textLinesByPage[sourceIndex(pageIdx)] || [];
   let best = null;
   let bestExact = false;
   let bestDist = Infinity;
@@ -4080,7 +4182,7 @@ function runSearch(query, navigate = true) {
     return;
   }
   for (const pIdx of visiblePages()) {
-    const lines = state.textLinesByPage[pIdx] || [];
+    const lines = state.textLinesByPage[sourceIndex(pIdx)] || [];
     for (const ln of lines) {
       if (ln.text.toLowerCase().includes(q)) {
         state.searchMatches.push({
@@ -4156,6 +4258,11 @@ window.addEventListener("keydown", (e) => {
   const isTyping =
     ["INPUT", "TEXTAREA"].includes(active?.tagName) ||
     Boolean(active?.isContentEditable);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && !appShell.classList.contains("signing")) {
+    e.preventDefault();
+    prepareOutput(true);
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
     e.preventDefault();
     if (searchBar.classList.contains("hidden")) searchToggleBtn.click();
@@ -4357,12 +4464,14 @@ document.querySelector("#cover-query-form").onsubmit = async event => {
     const { matches } = await res.json();
     if (version !== searchVersion || !coverDialog.open) return;
     const pages = visiblePages();
-    for (const match of matches) {
-      const index = pages.indexOf(match.pageIndex);
-      if (index < 0) continue;
-      const rect = rotateCoverRect(match, state.rotations[match.pageIndex] || 0);
-      coverChoice({ pageIndex: match.pageIndex, ...rect }, `Page ${index + 1} · ${match.context}`, false, coverPreview({ ...rect, pageIndex: match.pageIndex, fillColor: "#ef444455" }));
-    }
+    pages.forEach((pageIndex, index) => {
+      for (const match of matches) {
+        if (sourceIndex(pageIndex) !== match.pageIndex) continue;
+        const rect = rotateCoverRect(match, state.rotations[pageIndex] || 0);
+        coverChoice({ pageIndex, ...rect }, `Page ${index + 1} · ${match.context}`, false,
+          coverPreview({ ...rect, pageIndex, fillColor: "#ef444455" }));
+      }
+    });
     coverStatus.textContent = coverChoices.length ? `${coverChoices.length} matches. Choose which to redact.` : "No matching text found.";
   } catch {
     if (version === searchVersion) coverStatus.textContent = "Search failed. Try again.";
@@ -4386,9 +4495,11 @@ function coverPreview(item) {
   return preview;
 }
 
-function reviewCovers(items) {
-  showCoverDialog("review", "Review before saving", "Save PDF");
-  coverStatus.textContent = "Checked areas will be removed from the saved PDF. Uncheck any area to keep its content.";
+let printReview = false;
+function reviewCovers(items, printing) {
+  printReview = printing;
+  showCoverDialog("review", printing ? "Review before printing" : "Review before saving", printing ? "Print PDF" : "Save PDF");
+  coverStatus.textContent = "Checked areas will be removed from the output PDF. Uncheck any area to keep its content.";
   const pages = visiblePages();
   for (const item of items) {
     const name = coverTool(item) === "whiteout" ? "Whiteout" : "Redact";
@@ -4400,7 +4511,7 @@ coverApply.onclick = () => {
   const choices = coverChoices.filter(entry => entry.input.checked).map(entry => entry.value);
   coverDialog.close();
   if (coverMode === "review") {
-    exportPdf(new Set(choices));
+    exportPdf(new Set(choices), printReview);
     return;
   }
   if (!choices.length) return;
@@ -4431,18 +4542,50 @@ coverApply.onclick = () => {
 };
 
 
-// Export PDF
-exportBtn.addEventListener("click", () => {
-  activeEditorSession?.commit();
-  const items = state.items.filter(it => it.kind === "redact" && !state.deleted.has(it.pageIndex));
-  if (items.length) reviewCovers(items);
-  else exportPdf(new Set());
-});
+// Printing and downloading share the same edits and redaction review.
+exportBtn.addEventListener("click", () => prepareOutput(false));
+printBtn.addEventListener("click", () => prepareOutput(true));
 
-async function exportPdf(coverIds) {
+function prepareOutput(printing) {
+  if (!state.file || exportBtn.disabled) return;
+  activeEditorSession?.commit();
+  closeMobileSidebar();
+  const items = state.items.filter(it => it.kind === "redact" && !state.deleted.has(it.pageIndex));
+  if (items.length) reviewCovers(items, printing);
+  else exportPdf(new Set(), printing);
+}
+
+let releasePrintFrame;
+function printPdf(blob) {
+  releasePrintFrame?.();
+  const frame = document.createElement("iframe");
+  frame.title = "Print PDF";
+  frame.className = "print-frame";
+  const url = URL.createObjectURL(blob);
+  const cleanup = () => {
+    frame.remove();
+    URL.revokeObjectURL(url);
+    if (releasePrintFrame === cleanup) releasePrintFrame = null;
+  };
+  releasePrintFrame = cleanup;
+  frame.onload = () => {
+    try {
+      frame.contentWindow.addEventListener("afterprint", cleanup, { once: true });
+      frame.contentWindow.print();
+    } catch {
+      cleanup();
+      showToast("Unable to print here. Export the PDF and print it from your PDF viewer.");
+    }
+  };
+  frame.src = url;
+  document.body.append(frame);
+}
+
+async function exportPdf(coverIds, printing) {
   if (!state.file) return;
+  printBtn.disabled = true;
   exportBtn.disabled = true;
-  exportBtn.querySelector("span").textContent = "Exporting…";
+  exportBtn.querySelector("span").textContent = printing ? "Preparing print…" : "Exporting…";
 
   try {
     const pages = [];
@@ -4457,6 +4600,7 @@ async function exportPdf(coverIds) {
 
     const items = state.items.filter(it => !state.deleted.has(it.pageIndex));
     const payload = {
+      quality: document.querySelector("#quality input:checked").value,
       blank_pages: blankPages(),
       page_order: state.pageOrder,
       pages,
@@ -4511,16 +4655,19 @@ async function exportPdf(coverIds) {
     };
 
     const blob = await requestEditedPdf(state.file, payload);
+    if (printing) return printPdf(blob);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = state.file.name.replace(/\.pdf$/i, "") + "_edited.pdf";
+    const name = downloadName.value.trim() || state.file.name;
+    a.download = name.replace(/\.pdf$/i, "") + ".pdf";
     a.click();
     URL.revokeObjectURL(url);
     showToast("Exported edited PDF!");
   } catch (err) {
     showToast(`Export failed: ${err.message}`, 4000);
   } finally {
+    printBtn.disabled = false;
     exportBtn.disabled = !state.pdfDoc;
     exportBtn.querySelector("span").textContent = "Export PDF";
   }
