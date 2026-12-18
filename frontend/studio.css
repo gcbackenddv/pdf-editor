@@ -17,7 +17,6 @@
 }
 body, button, input, select { font-family: Studio, Arial, sans-serif }
 .toolbar { height:64px; padding:0 20px; gap:10px }
-.open-pill { background:none; gap:10px; padding:0; font-size:18px; font-weight:740; letter-spacing:-.5px }
 .toolbar-center { text-align:left; border-left:1px solid var(--border); margin-left:6px; padding-left:18px }
 .file-title { font-size:14px; font-weight:540 }
 #export-btn, #type-apply, #sign-done {
@@ -28,8 +27,9 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
 }
 #export-btn:hover,#type-apply:hover { background:var(--primary-hover) }
 .app-shell:has(#empty-state:not(.hidden)) :is(#studio,#styles-toggle,#ribbon,#export-btn),
-.signing :is(#studio,#styles-toggle,#ribbon,#export-btn), #studio[hidden], #type-remove[hidden] { display:none }
-#ribbon { display:flex; flex:1; min-width:0; border-left:1px solid var(--border) }
+#studio[hidden], #type-remove[hidden] { display:none }
+#ribbon { display:flex; align-items:center; flex:1; min-width:0; border-left:1px solid var(--border) }
+#ribbon #sidebar-toggle-btn { flex:none; margin-left:6px }
 #ribbon #tools-bar { display:flex; flex:1; min-width:0; padding:0 6px; border:0; justify-content:flex-start; gap:2px; overflow-x:auto; scrollbar-width:thin }
 #ribbon .dock-btn { flex:none; min-width:44px; gap:4px; height:42px; padding:0 8px; border-radius:6px; color:var(--muted) }
 #ribbon .dock-btn.active,#ribbon .dock-btn:hover { background:var(--primary-soft); color:var(--primary) }
@@ -103,12 +103,14 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
 #type-extra .format-subrow { flex-wrap:wrap; margin-bottom:6px }
 #type-extra .sub-pill { font-size:12px; padding:5px }
 @media(max-width:900px){
-  #ribbon { display:none }
+  #ribbon, .signing #tools-bar, #sign-dock strong { display:none }
+  #sign-dock { align-items:center; padding-inline:8px }
+  #sign-dock [data-sign] { flex:1; min-width:0 }
+  #sign-done { padding-inline:14px }
   .toolbar { height:55px; padding:0 9px; gap:4px }
   .toolbar-left,.toolbar-right { gap:1px }
   .toolbar .icon-btn,.toolbar .check-btn { min-width:32px; min-height:36px; padding:4px }
   .toolbar-right { margin-left:auto }
-  .app-shell:has(#empty-state.hidden) .open-pill span { display:none }
   #export-btn { padding:0 10px; font-size:13px; height:34px; gap:6px }
   .sidebar { margin:0; border-radius:0 14px 14px 0 }
   .thumb-btns button { width:36px }
@@ -118,6 +120,12 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
   .format-mainrow { background:white; justify-content:safe center }
   .format-subrow { background:var(--surface-2) }
   .studio-footer { padding:9px 0 }
+}
+@media(max-width:370px){
+  .toolbar { padding-inline:4px; gap:2px }
+  .toolbar .icon-btn,.toolbar .check-btn { min-width:28px }
+  .editor-logo { width:22px; margin-inline:2px }
+  .editor-name { font-size:13px; margin-right:0 }
 }
 @media(max-width:550px){
   #export-btn span { display:none }
@@ -135,7 +143,6 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
 @media(min-width:901px) {
   .toolbar { height:50px; padding:0 12px; box-shadow:none }
   .toolbar-left { gap:4px }
-  .open-pill { font-size:15px; letter-spacing:0; font-weight:550; padding-right:6px }
   .toolbar-center,.sidebar-header { display:none }
   .sidebar { width:136px; border:0; border-radius:0; box-shadow:none }
   .page-actions { margin:14px auto 6px; gap:0; padding:3px; box-shadow:0 2px 5px #0002; border-radius:6px }
@@ -164,7 +171,6 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
   .circle-nav-btn:hover { background:#ffffff25 }
   .circle-nav-btn svg { transform:rotate(90deg); stroke-width:3 }
   .canvas-area #zoom-controls { position:absolute; top:50%; right:20px; transform:translateY(-50%); flex-direction:column; z-index:39; gap:16px }
-  .signing :is(#zoom-controls,#inspector) { display:none }
   #zoom-in-btn { order:-1 }
   #zoom-out-btn { order:1 }
   #zoom-controls .icon-btn svg { width:26px; height:26px }
@@ -181,6 +187,15 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
   #panel-actions > * { padding:0; border:0; max-height:none; flex-direction:column; align-items:stretch; gap:16px }
   #panel-actions p { font-size:14px; color:var(--muted); line-height:1.5 }
   #panel-actions :is(.image-actions,#shape-kind,.shape-colors) { flex-wrap:wrap }
+  #panel-actions #sign-dock { gap:10px }
+  #sign-dock strong { font-size:16px; font-weight:600; margin-bottom:6px }
+  #sign-dock [data-sign] {
+    display:flex; align-items:center; gap:12px; width:100%; padding:13px 14px;
+    border:1px solid var(--border); border-radius:8px; font-size:14px; font-weight:500;
+  }
+  #sign-dock [data-sign]:is(:hover,:focus-visible) { background:var(--primary-soft); border-color:var(--primary) }
+  #sign-dock [data-sign] svg { color:var(--primary); width:20px; height:20px }
+  #sign-done { margin-top:8px }
   #panel-actions #image-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100% }
   #panel-actions #image-options label { grid-column:1/-1; padding:8px 0 }
   #panel-actions #image-options button { white-space:normal; padding-inline:4px }
@@ -210,15 +225,38 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
 @media(pointer:coarse) { .picker-screen p { display:none } }
 
 .print-frame { position:fixed; width:1px; height:1px; bottom:0; right:0; border:0; opacity:0; pointer-events:none }
-.signing #print-btn { display:none }
 @media(min-width:901px) {
   #header-actions, #edit-header-actions { min-width:182px }
   #undo-btn,#redo-btn { order:-1 }
   #redo-btn, #edit-redo-btn { margin-right:auto }
   #print-btn { border-left:1px solid var(--border); border-radius:0; padding-left:12px }
 }
+@media(min-width:901px) and (max-width:1160px) {
+  .toolbar { padding-inline:6px; gap:4px }
+  #header-actions, #edit-header-actions { min-width:0 }
+  #ribbon #tools-bar { gap:0; padding-inline:2px }
+  #ribbon .dock-btn { min-width:34px; padding-inline:4px }
+}
+@media(min-width:901px) and (max-width:990px) {
+  .toolbar .icon-btn { padding-inline:5px }
+  #ribbon .dock-label { font-size:10px }
+}
 @media(max-width:900px) {
   .page-actions { display:grid; grid-template-columns:repeat(4,1fr) }
   .page-actions button { min-width:0; font-size:0; gap:0 }
   .page-actions svg { width:18px; height:18px }
+}
+
+.cropped-page { flex:none; overflow:clip; position:relative; background:white }
+.crop-buttons { display:flex; gap:8px }
+.crop-buttons button { flex:1; min-height:38px }
+#apply-crop { background:var(--primary); color:white; border-color:var(--primary); font-weight:600 }
+#apply-crop:disabled { opacity:.45; cursor:default }
+#reset-crop { width:100%; margin-top:10px; min-height:36px }
+@media(max-width:900px) {
+  #crop-controls { display:flex; align-items:center; gap:8px; padding:8px; background:white; border-top:1px solid var(--border) }
+  #crop-controls strong,#crop-controls p { display:none }
+  .crop-buttons { flex:2; order:1 }
+  #reset-crop { flex:1; margin:0; min-height:38px }
+  .app-shell:has(#crop-controls:not(.hidden)) #tools-bar { display:none }
 }
