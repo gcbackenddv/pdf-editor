@@ -144,3 +144,21 @@ def test_image_index_is_not_a_resource_identifier():
     response = client.post("/api/pdf/image", files={"file": ("a.pdf", sample())},
                            data={"page_index": 0, "image_index": 20})
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize(("quality", "width"), [("low", 100), ("medium", 200), ("high", 400)])
+def test_export_quality_preserves_text_and_scales_large_images(quality, width):
+    with fitz.open() as source:
+        page = source.new_page()
+        page.insert_text((30, 30), "Selectable text")
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 400, 400), False)
+        pix.set_rect(pix.irect, (50, 100, 200))
+        page.insert_image(fitz.Rect(0, 72, 72, 144), pixmap=pix)
+        data = source.tobytes()
+
+    result = apply_edits(data, EditRequest(quality=quality))
+    if quality == "high":
+        assert result == data
+    with fitz.open(stream=result, filetype="pdf") as output:
+        assert output[0].get_text().strip() == "Selectable text"
+        assert output[0].get_image_info()[0]["width"] == pytest.approx(width, abs=1)
