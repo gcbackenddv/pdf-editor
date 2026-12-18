@@ -1,5 +1,3 @@
-import { removePaper } from "/ink.js?v=1";
-
 const fonts = ['Allura', 'Alex Brush', 'Great Vibes', 'Sacramento', 'Dancing Script', 'Caveat'];
 
 function fontFamily(mode, index) {
@@ -8,7 +6,7 @@ function fontFamily(mode, index) {
 
 const inks = ['#000000', '#ffffff', '#bdbdbd', '#ff1515', '#a3ce35', '#2196f3', '#df41ed', '#ff9900'];
 
-export function setupSigning(onPlace) {
+export function setupSigning(onPlace, showImageCrop, images) {
   const dialog = document.querySelector('#signature-modal');
   const el = id => dialog.querySelector('#' + id);
   const pad = el('signature-pad');
@@ -25,23 +23,50 @@ export function setupSigning(onPlace) {
   };
   let mode = 'draw';
   let drawColor = inks[0];
-  let photo = null;
+  let imported = null;
+  let editingItem = null;
+  const cropButton = el('sig-crop');
   const removeBackground = el('sig-remove-background');
   const photoPreview = el('sig-photo');
 
+  // Work on a draft so Back never changes an already placed signature or stamp.
+  const controls = el('sig-adjustments');
+  const transform = document.querySelector('#image-options .image-transform').cloneNode(true);
+  const slider = document.querySelector('#image-options .inspector-sliders').cloneNode(true);
+  const opacity = slider.querySelector('input');
+  opacity.id = 'sig-opacity';
+  slider.querySelector('output').setAttribute('for', opacity.id);
+  for (const button of transform.querySelectorAll('button')) {
+    button.dataset.adjust = button.dataset.image;
+    delete button.dataset.image;
+  }
+  controls.append(transform, slider);
+  let adjustments;
+  transform.onclick = event => {
+    const action = event.target.closest('button')?.dataset.adjust;
+    if (!action || !imported) return;
+    Object.assign(adjustments, images.transformPatch(adjustments, action));
+    renderImport();
+  };
+  opacity.oninput = () => {
+    adjustments.opacity = Number(opacity.value) / 100;
+    images.syncTransforms(controls, adjustments);
+    photoPreview.style.opacity = adjustments.opacity;
+  };
+
   function resetImport() {
-    photo = null;
+    controls.hidden = true;
+    imported = null;
+    cropButton.hidden = true;
     photoPreview.hidden = true;
     photoPreview.removeAttribute('src');
     el('sig-background').hidden = true;
-    removeBackground.onchange = null;
     el('sig-error').textContent = '';
   }
 
   let fileVersion = 0;
   let pointer = null;
   let strokes = [];
-  let editingId = null;
 
   function choice(container, group, value, label, accessibleName, update) {
     const wrapper = document.createElement('label');
@@ -98,7 +123,7 @@ export function setupSigning(onPlace) {
 
   function refresh() {
     const textStyle = styles[mode];
-    done.disabled = mode === 'draw' ? !strokes.length : textStyle ? !textStyle.text.trim() : !photo;
+    done.disabled = mode === 'draw' ? !strokes.length : textStyle ? !textStyle.text.trim() : !imported;
     if (textStyle) {
       const family = fontFamily(mode, textStyle.font);
       Object.assign(preview.style, {fontFamily: family, fontWeight: textStyle.weight,
@@ -126,7 +151,7 @@ export function setupSigning(onPlace) {
     const textStyle = styles[mode];
     dialog.dataset.mode = mode;
     el('sig-font-error').hidden = true;
-    el('sig-title').textContent = mode === 'stamp' ? 'Select File' : mode === 'date' ? 'Date' : 'Draw Signature';
+    el('sig-title').textContent = mode === 'stamp' ? 'Import stamp' : mode === 'date' ? 'Date' : importing ? 'Import signature' : 'Draw Signature';
     el('sig-tabs').hidden = mode === 'stamp' || mode === 'date';
     for (const button of el('sig-tabs').children) button.setAttribute('aria-pressed', button.dataset.mode === mode);
     el('sig-drawing').hidden = mode !== 'draw';
@@ -245,47 +270,70 @@ export function setupSigning(onPlace) {
     return {canvas, widthPt};
   }
 
+  function importSource() {
+    return removeBackground.checked && imported.transparent ? imported.transparent : imported.original;
+  }
+
+  function renderImport() {
+    controls.hidden = false;
+    images.syncTransforms(controls, adjustments);
+    const canvas = images.renderImage(importSource(), {
+      ...adjustments, crop: imported.crop, rotation: editingItem?.rotation, opacity: 1,
+    });
+    photoPreview.style.opacity = adjustments.opacity;
+    photoPreview.src = canvas.toDataURL('image/png');
+    photoPreview.hidden = false;
+    cropButton.hidden = false;
+  }
+
+  cropButton.onclick = () => {
+    const source = imported;
+    showImageCrop(importSource(), source.crop, crop => {
+      if (!dialog.open || source !== imported) return;
+      source.crop = crop;
+      renderImport();
+    });
+  };
+  removeBackground.onchange = renderImport;
+
+  function showImport(source, remove = true) {
+    imported = source;
+    el('sig-background').hidden = !source.transparent;
+    removeBackground.checked = !!source.transparent && remove;
+    renderImport();
+    refresh();
+  }
+
+  async function loadImport(file) {
+    const version = ++fileVersion;
+    const url = URL.createObjectURL(file);
+    resetImport();
+    refresh();
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      if (version !== fileVersion || !dialog.open) return;
+      const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+      const original = document.createElement('canvas');
+      original.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      original.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = original.getContext('2d');
+      ctx.drawImage(img, 0, 0, original.width, original.height);
+      showImport({original, transparent: images.cutoutImage(original)});
+    } catch {
+      if (version === fileVersion) el('sig-error').textContent = 'Could not open this image. Try a PNG or JPEG.';
+    } finally {
+      URL.revokeObjectURL(url);
+      refresh();
+    }
+  }
+
   for (const input of [el('sig-gallery'), el('sig-camera')]) {
-    input.onchange = async () => {
+    input.onchange = () => {
       const file = input.files[0];
       input.value = '';
-      if (!file) return;
-      const version = ++fileVersion;
-      const url = URL.createObjectURL(file);
-      resetImport();
-      refresh();
-      try {
-        const img = new Image();
-        img.src = url;
-        await img.decode();
-        if (version !== fileVersion || !dialog.open) return;
-        const scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        const ctx = canvas.getContext('2d', {willReadFrequently: true});
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const original = canvas.toDataURL('image/png');
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const cleaned = removePaper(pixels);
-        if (cleaned) ctx.putImageData(pixels, 0, 0);
-        const transparent = cleaned ? canvas.toDataURL('image/png') : original;
-        const aspect = canvas.width / canvas.height;
-        el('sig-background').hidden = !cleaned;
-        removeBackground.checked = cleaned;
-        removeBackground.onchange = () => {
-          const dataUrl = removeBackground.checked ? transparent : original;
-          photo = {dataUrl, aspect};
-          photoPreview.src = dataUrl;
-        };
-        removeBackground.onchange();
-        photoPreview.hidden = false;
-      } catch {
-        if (version === fileVersion) el('sig-error').textContent = 'Could not open this image. Try a PNG or JPEG.';
-      } finally {
-        URL.revokeObjectURL(url);
-        refresh();
-      }
+      if (file) loadImport(file);
     };
   }
   size.oninput = () => { styles[mode].size = Number(size.value); refresh(); };
@@ -316,26 +364,44 @@ export function setupSigning(onPlace) {
         if (done.disabled) return;
       }
     }
-    let image = photo;
     const settings = {mode};
+    let source, widthPt, backgroundSource;
+    let crop = editingItem?.signMark.mode === mode ? editingItem.crop : null;
     if (styles[mode]) {
-      const {canvas, widthPt} = typedMark(styles[mode]);
+      const mark = typedMark(styles[mode]);
       settings.style = {...styles[mode]};
-      image = {widthPt, aspect: canvas.width / canvas.height, dataUrl: canvas.toDataURL()};
+      widthPt = mark.widthPt;
+      source = images.storeImage(mark.canvas);
     } else if (mode === 'draw') {
       const canvas = croppedDrawing();
       if (!canvas) return;
       Object.assign(settings, {strokes: structuredClone(strokes), ink: drawColor, penWidth: pen.value});
-      image = {aspect: canvas.width / canvas.height, dataUrl: canvas.toDataURL()};
-    }
-    if (!image) return;
+      source = images.storeImage(canvas);
+    } else if (imported) {
+      source = imported.key || images.storeImage(imported.original, imported.transparent);
+      crop = imported.crop;
+      ({source, backgroundSource} = images.imageSource(source, removeBackground.checked));
+    } else return;
     const name = mode === 'date' ? 'date' : mode === 'stamp' ? 'stamp' : 'signature';
+    const mark = {source, backgroundSource, crop, name, settings, widthPt};
+    if (mode === 'import' || mode === 'stamp') mark.adjustments = adjustments;
+    mark.aspect = images.aspect(mark);
     dialog.close();
-    onPlace({...image, name, settings}, editingId);
+    onPlace(mark, editingItem?.id);
   };
   return {
+    reset() {
+      fileVersion++;
+      editingItem = null;
+      resetImport();
+    },
     open(tool, item = null) {
-      editingId = item?.id || null;
+      editingItem = item;
+      adjustments = {
+        angle: item?.angle || 0, opacity: item?.opacity ?? 1,
+        flipX: !!item?.flipX, flipY: !!item?.flipY,
+        freeResize: !!item?.freeResize, positionLocked: !!item?.positionLocked,
+      };
       const saved = item?.signMark;
       const next = saved?.mode || (tool === 'sign' ? 'draw' : tool);
       resetImport();
@@ -346,14 +412,12 @@ export function setupSigning(onPlace) {
         pen.value = saved.penWidth;
         pen.nextElementSibling.value = pen.value;
       }
-      if (saved && (next === 'import' || next === 'stamp')) {
-        photo = {dataUrl: item.dataUrl, aspect: saved.aspect};
-        photoPreview.src = photo.dataUrl;
-        photoPreview.hidden = false;
-      }
       if (next === 'date' && !styles.date.text) styles.date.text = new Date().toLocaleDateString('en-GB');
       switchMode(next);
       dialog.showModal();
+      if (saved && (next === 'import' || next === 'stamp')) {
+        showImport({...images.getSources(item), crop: item.crop}, !!item.backgroundSource);
+      }
       if (mode === 'draw') paintPad();
     },
   };
