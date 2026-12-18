@@ -747,7 +747,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     try:
         page_count = len(doc)
 
-        if (req.page_order is None or req.page_order == list(range(page_count))) and not any(
+        if req.quality == "high" and (
+            req.page_order is None or req.page_order == list(range(page_count))
+        ) and not any(
             (req.blank_pages, req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
              req.shapes, req.images, req.image_changes, req.redactions)
         ):
@@ -756,7 +758,12 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         # Keep source page indices stable for every edit. Apply the requested
         # display order only after the new pages have received their content.
         for blank in req.blank_pages:
-            doc.new_page(width=blank.width, height=blank.height)
+            if blank.source_page is None:
+                doc.new_page(width=blank.width, height=blank.height)
+            elif blank.source_page < page_count:
+                doc.fullcopy_page(blank.source_page)
+            else:
+                raise ValueError("Invalid source page for duplicate.")
         page_count = len(doc)
 
         changes: dict[int, dict[int, bytes | None]] = {}
@@ -1114,6 +1121,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         if final_order != list(range(page_count)):
             doc.select(final_order)
 
+        if req.quality != "high":
+            dpi, jpeg_quality = (150, 82) if req.quality == "medium" else (96, 60)
+            doc.rewrite_images(dpi_threshold=round(dpi * 1.25), dpi_target=dpi,
+                               quality=jpeg_quality, bitonal=False)
         return doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()
