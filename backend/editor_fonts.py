@@ -16,9 +16,19 @@ _FILES = {
     "Sans": "RobotoFlex",
     "Serif": "RobotoSerif",
     "Mono": "SourceCodePro",
+    "Montserrat": "Montserrat",
+    "Nunito": "Nunito",
+    "Raleway": "Raleway",
+    "Playfair": "PlayfairDisplay",
+    "Lora": "Lora",
+    "Jetbrains": "JetBrainsMono",
     "BengaliSans": "NotoSansBengali",
     "BengaliSerif": "NotoSerifBengali",
 }
+
+
+EDITOR_FAMILIES = {key.lower(): key for key in _FILES}
+CUSTOM_FAMILIES = EDITOR_FAMILIES.keys() - {"sans", "serif", "mono"}
 
 
 def _slant_bengali(font: TTFont) -> None:
