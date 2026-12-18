@@ -45,6 +45,9 @@ class TextRun(BaseModel):
 
 class TextOp(BaseModel):
     auto_width: bool = False
+    font_page: int | None = Field(default=None, ge=0)
+    baseline_offset: float | None = Field(default=None, ge=0, le=4)
+    line_height: float | None = Field(default=None, ge=0.5, le=4)
     alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
     x: float = Field(ge=0.0, le=1.0)
