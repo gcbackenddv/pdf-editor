@@ -124,6 +124,8 @@ class RedactOp(BaseModel):
 
 
 class TextReplaceOp(BaseModel):
+    baseline_offset: float | None = Field(default=None, ge=0, le=4)
+    auto_width: bool = False
     line_height: float | None = Field(default=None, ge=0.5, le=4)
     alignment: Literal["left", "center", "right", "justify"] = "left"
     page_index: int = Field(ge=0)
