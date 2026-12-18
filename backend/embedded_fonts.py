@@ -37,8 +37,9 @@ def font_names(data, pdf_name):
     return names
 
 
-def _page_mapping(names, pages, traces, order):
+def _page_mapping(names, pages, traces, order, *, cid_keyed=False):
     mapping = {}
+    cid_names = set(order) if cid_keyed else set()
     for page in pages:
         if page.number not in traces:
             by_name = {}
@@ -50,7 +51,9 @@ def _page_mapping(names, pages, traces, order):
             traces[page.number] = by_name
         for name in names:
             for point, gid in traces[page.number].get(name, {}).items():
-                if gid < len(order):
+                if cid_keyed and f"cid{gid:05d}" in cid_names:
+                    mapping[point] = f"cid{gid:05d}"
+                elif gid < len(order):
                     mapping[point] = order[gid]
     return mapping
 
@@ -90,9 +93,19 @@ def _wrap_cff(data, names, pages, traces):
             if 0 < point <= 0x10ffff and 0 < (gid := face.has_glyph(point)) < len(order)}
     # CID-keyed CFF programs can depend entirely on the PDF for Unicode.
     if "ROS" in top.rawDict or not cmap:
-        cmap = _page_mapping(names | {name.split("+")[-1]}, pages, traces, order) or cmap
+        cmap = _page_mapping(names | {name.split("+")[-1]}, pages, traces, order, cid_keyed="ROS" in top.rawDict) or cmap
     if not cmap:
         return None
+
+    if "ROS" in top.rawDict:
+        # The PDF uses sparse CIDs. MuPDF embeds the new face with Identity-H,
+        # so its CID for each outline must match the dense OpenType glyph ID.
+        rename = {glyph: f"cid{i:05d}" if i else ".notdef" for i, glyph in enumerate(order)}
+        strings = top.CharStrings
+        strings.charStrings = {rename[k]: v for k, v in strings.charStrings.items()}
+        order = top.charset = [rename[k] for k in order]
+        top.CIDCount = len(order)
+        cmap = {point: rename[glyph] for point, glyph in cmap.items()}
 
     builder = FontBuilder(units, isTTF=False)
     builder.font.sfntVersion = "OTTO"
@@ -158,6 +171,15 @@ def embedded_fonts(doc, page_fonts):
         try:
             if ext == "ttf":
                 data = _restore_cmap(data, names, source_pages, traces)
+                # PDF subsets often retain outlines but drop shaping tables.
+                # Prefer a matching full face in both browser and export.
+                if data and b"GSUB" not in data:
+                    with TTFont(io.BytesIO(data)) as subset:
+                        cmap = subset.getBestCmap() or {}
+                        if any(0x600 <= cp <= 0x109f for cp in cmap):
+                            ps = subset["name"].getDebugName(6) if "name" in subset else None
+                            if ps:
+                                data = installed_face([ps.split("+")[-1]], "") or data
             elif ext in {"cid", "cff"}:
                 data = _wrap_cff(data, names, source_pages, traces)
         except Exception:
@@ -231,7 +253,7 @@ def complete_face(data, names, text):
             required = {ord(c) for c in text if c not in "\r\n\t"}
             cmap = font.getBestCmap() if "cmap" in font else None
             # Subsets can also drop the substitutions needed for Indic shaping.
-            needs_shaping = "GSUB" not in font and any(0x900 <= c <= 0xdff for c in required)
+            needs_shaping = "GSUB" not in font and any(0x600 <= c <= 0x109f for c in required)
             if required.issubset(cmap or {}) and not needs_shaping:
                 return data
             ps_name = font["name"].getDebugName(6) if "name" in font else None
