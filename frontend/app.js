@@ -1,7 +1,7 @@
 import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
 import { setupStudio } from "/studio.js?v=4";
 import { setupImages } from "/images.js?v=2";
-import { setupSigning } from "/signing.js?v=4";
+import { setupSigning } from "/signing.js?v=6";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -120,7 +120,9 @@ function historySnapshot() {
 
 function restoreHistory(snapshot) {
   const { items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = JSON.parse(snapshot);
-  const layoutChanged = pageOrder.join() !== state.pageOrder.join() ||
+  setCropSelection(null);
+  const layoutChanged = JSON.stringify(crops) !== JSON.stringify(state.crops) ||
+    pageOrder.join() !== state.pageOrder.join() ||
     deleted.join() !== [...state.deleted].join() ||
     JSON.stringify(rotations) !== JSON.stringify(state.rotations);
   state.rotations = rotations;
@@ -473,6 +475,7 @@ function chooseTool(e) {
     return;
   }
   if (tool === "image") {
+    if (appShell.classList.contains("signing")) endSigning();
     if (!state.pdfDoc) { showToast("Open a PDF first"); return; }
     images.open();
     return;
@@ -504,8 +507,15 @@ function chooseTool(e) {
 }
 
 function setActiveTool(tool) {
+  // Keep selection and drag handles available for placing and moving signatures.
+  const isSigning = tool === "signature";
+  appShell.classList.toggle("signing", isSigning);
+  signDock.classList.toggle("hidden", !isSigning);
+  signTool.setAttribute("aria-expanded", String(isSigning));
+  if (isSigning) tool = "select";
   images.stopPicking();
   if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
+  setCropSelection(null);
   state.tool = tool;
   document.getElementById("crop-controls").classList.toggle("hidden", tool !== "crop");
   document.getElementById("whiteout-help").classList.toggle("hidden", tool !== "whiteout");
@@ -513,7 +523,7 @@ function setActiveTool(tool) {
   state.hoveredLineKey = null;
   document.querySelectorAll(".dock-btn").forEach((b) => {
     const t = b.dataset.toolName || b.dataset.tool;
-    b.classList.toggle("active", t === tool || (t === "shapes" && shapeTypes.has(tool)));
+    b.classList.toggle("active", isSigning ? b === signTool : t === tool || (t === "shapes" && shapeTypes.has(tool)));
   });
   syncShapeOptions();
   updateLayerInteractivity();
@@ -567,19 +577,45 @@ function closeMobileSidebar() {
 
 const zoomRange = document.getElementById("zoom-range");
 const downloadName = document.getElementById("download-name");
-const toolPanels = ["image-tools", "cover-tools", "shape-options"].map(id => {
+const signDock = document.getElementById("sign-dock");
+const signTool = toolsBar.querySelector('[data-tool="signature"]');
+const toolPanels = ["sign-dock", "image-tools", "cover-tools", "shape-options"].map(id => {
   const panel = document.getElementById(id);
   const home = document.createComment(id);
   panel.before(home);
   return {panel, home};
 });
 
-document.getElementById("reset-crop").onclick = () => {
-  const index = visiblePages()[currentPageIndex()];
-  if (!state.crops[index]) return;
+let cropSelection = null;
+const cropPanel = document.getElementById("crop-controls");
+const applyCrop = document.getElementById("apply-crop");
+
+function setCropSelection(selection) {
+  cropSelection = selection;
+  applyCrop.disabled = !selection || selection.rect.width <= 0 || selection.rect.height <= 0;
+}
+
+function commitCrop(index, rect) {
+  const position = visiblePages().indexOf(index);
+  if (position < 0) return;
   pushHistory();
-  delete state.crops[index];
-  redrawAllOverlays();
+  if (rect) state.crops[index] = rect;
+  else delete state.crops[index];
+  setActiveTool("select");
+  refreshPageList(position);
+}
+
+applyCrop.onclick = () => {
+  if (cropSelection && !applyCrop.disabled) commitCrop(cropSelection.index, cropSelection.rect);
+};
+document.getElementById("cancel-crop").onclick = () => setActiveTool("select");
+document.getElementById("reset-crop").onclick = () => {
+  const index = cropSelection?.index ?? visiblePages()[currentPageIndex()];
+  if (state.crops[index]) commitCrop(index, null);
+  else {
+    setCropSelection(null);
+    redrawAllOverlays();
+  }
 };
 
 document.getElementById("rotate-page-btn").onclick = () => {
@@ -593,15 +629,14 @@ function syncLayout() {
     document.getElementById("styles-toggle").before(exportBtn);
     sidebarEl.querySelector(".page-actions").append(printBtn);
     backBtn.after(sidebarToggleBtn);
-    appShell.append(toolsBar, textFormatDock);
+    appShell.append(cropPanel, toolsBar, textFormatDock);
     workspace.after(pagePillBar);
     pagePillBar.append(zoomControls);
   } else {
-    document.getElementById("panel-actions").append(...toolPanels.map(t => t.panel));
+    document.getElementById("panel-actions").append(cropPanel, ...toolPanels.map(t => t.panel));
     document.getElementById("download-panel").append(exportBtn);
     document.getElementById("main-header").append(printBtn);
-    ribbon.append(toolsBar);
-    document.getElementById("header-actions").prepend(sidebarToggleBtn);
+    ribbon.append(sidebarToggleBtn, toolsBar);
     canvasArea.append(pagePillBar, zoomControls);
     studio.show(["editText", "text"].includes(state.tool) || !!document.querySelector(".inline-editor-wrap"));
     document.getElementById("type-extra").append(textFormatDock);
@@ -649,11 +684,11 @@ function fitZoom() {
   const css = getComputedStyle(viewportEl);
   const available = Math.min(viewportEl.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
     compactLayout.matches || !state.initialFit ? Infinity : 860);
-  const widest = visiblePages().reduce((width, idx) => Math.max(width, pageViewport(idx, 1).width), 1);
+  const widest = visiblePages().reduce((width, idx) => Math.max(width, pageViewport(idx, 1).width * (state.crops[idx]?.width ?? 1)), 1);
   const widthZoom = Math.min(maxZoom, Math.max(1, available) / widest);
   if (!state.fitPage) return widthZoom;
   const height = viewportEl.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
-  const tallest = visiblePages().reduce((h, idx) => Math.max(h, pageViewport(idx, 1).height), 1);
+  const tallest = visiblePages().reduce((h, idx) => Math.max(h, pageViewport(idx, 1).height * (state.crops[idx]?.height ?? 1)), 1);
   return Math.min(widthZoom, Math.max(1, height) / tallest);
 }
 
@@ -827,23 +862,22 @@ const images = setupImages({
   rotateRect: rotateCoverRect, redraw: redrawAllOverlays, refreshBackground: refreshCleanPageBackground,
 });
 
-const signDock = document.querySelector("#sign-dock");
-const signDone = document.querySelector("#sign-done");
 function signMarkSettings(mark) {
   return {...mark.settings, name: mark.name, aspect: mark.aspect, widthPt: mark.widthPt};
 }
 
 function placeCenteredImage(image) {
   state.selectedId = null;
-  setActiveTool("select");
+  if (!image.settings || !appShell.classList.contains("signing")) setActiveTool("select");
   const viewport = viewportEl.getBoundingClientRect();
   const centerX = viewport.left + viewportEl.clientWidth / 2;
   const centerY = viewport.top + viewportEl.clientHeight / 2;
   let best = null;
   for (const page of pagesContainer.querySelectorAll(".page-wrapper")) {
     const rect = page.getBoundingClientRect();
-    const left = Math.max(rect.left, viewport.left), right = Math.min(rect.right, viewport.right);
-    const top = Math.max(rect.top, viewport.top), bottom = Math.min(rect.bottom, viewport.bottom);
+    const bounds = page.closest(".cropped-page")?.getBoundingClientRect() || rect;
+    const left = Math.max(bounds.left, viewport.left), right = Math.min(bounds.right, viewport.right);
+    const top = Math.max(bounds.top, viewport.top), bottom = Math.min(bounds.bottom, viewport.bottom);
     if (right <= left || bottom <= top) continue;
     const area = (right - left) * (bottom - top);
     if (!best || area > best.area) best = {page, rect, left, right, top, bottom, area};
@@ -897,28 +931,26 @@ const signing = setupSigning((mark, editingId) => {
 });
 
 function startSigning() {
-  setActiveTool("select");
   state.selectedId = null;
+  hideAnnotToolbar();
+  setActiveTool("signature");
   syncHistoryButtons();
-  redrawAllOverlays();
-  appShell.classList.add("signing");
-  signDock.classList.remove("hidden");
-  signDone.classList.remove("hidden");
-  signDock.querySelector("button").focus();
+  signDock.querySelector("[data-sign]").focus({ preventScroll: true });
 }
 
 function endSigning() {
-  appShell.classList.remove("signing");
-  signDock.classList.add("hidden");
-  signDone.classList.add("hidden");
   setActiveTool("select");
 }
+
+document.getElementById("styles-toggle").addEventListener("click", () => {
+  if (appShell.classList.contains("signing")) endSigning();
+}, { capture: true });
 
 signDock.addEventListener("click", event => {
   const button = event.target.closest("[data-sign]");
   if (button) signing.open(button.dataset.sign);
 });
-signDone.addEventListener("click", endSigning);
+document.getElementById("sign-done").addEventListener("click", endSigning);
 
 // Load PDF
 let openRequest = 0;
@@ -1047,6 +1079,7 @@ function visiblePages() {
 }
 
 function refreshPageList(focusIndex) {
+  setCropSelection(null);
   state.selectedId = null;
   state.hoveredLineKey = null;
   hideTextSelectionMenu();
@@ -1119,6 +1152,8 @@ async function rotatePage(origIdx) {
     Object.assign(item, rotateCoverRect(item, 90));
     if (item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
   }
+  setCropSelection(null);
+  if (state.crops[origIdx]) state.crops[origIdx] = rotateCoverRect(state.crops[origIdx], 90);
   state.rotations[origIdx] = ((state.rotations[origIdx] || 0) + 90) % 360;
   renderPages();
   await renderThumbnails();
@@ -1142,8 +1177,9 @@ async function renderThumbnails(focusIndex) {
     card.className = "thumb-card";
 
     const canvas = document.createElement("canvas");
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    const crop = state.crops[origIdx];
+    canvas.width = Math.max(1, Math.round(viewport.width * (crop?.width ?? 1)));
+    canvas.height = Math.max(1, Math.round(viewport.height * (crop?.height ?? 1)));
     canvas.tabIndex = 0;
     canvas.setAttribute("role", "button");
     canvas.setAttribute("aria-label", "Go to page " + (pos + 1));
@@ -1206,7 +1242,10 @@ async function renderThumbnails(focusIndex) {
     if (pos === focusIndex) card.scrollIntoView({ block: "nearest" });
     if (sourceIndex(origIdx) >= state.pdfDoc.numPages) continue;
     try {
-      await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+      await page.render({
+        canvasContext: canvas.getContext("2d"), viewport,
+        transform: crop ? [1, 0, 0, 1, -crop.x * viewport.width, -crop.y * viewport.height] : null,
+      }).promise;
     } catch (error) {
       if (card.isConnected) throw error;
     }
@@ -1275,7 +1314,21 @@ function renderPages() {
     wrapper.dataset.page = String(origIdx);
     wrapper.style.width = viewport.width + "px";
     wrapper.style.height = viewport.height + "px";
-    pagesContainer.append(wrapper);
+    // Clip every layer together while preserving full-page editing coordinates.
+    const crop = state.crops[origIdx];
+    if (crop) {
+      const frame = document.createElement("div");
+      frame.className = "cropped-page";
+      frame.dataset.page = wrapper.dataset.page;
+      frame.style.width = viewport.width * crop.width + "px";
+      frame.style.height = viewport.height * crop.height + "px";
+      wrapper.style.left = -viewport.width * crop.x + "px";
+      wrapper.style.top = -viewport.height * crop.y + "px";
+      frame.append(wrapper);
+      pagesContainer.append(frame);
+    } else {
+      pagesContainer.append(wrapper);
+    }
     pageObserver.observe(wrapper);
   }
 
@@ -1793,6 +1846,7 @@ let activeEditorSession = null;
 
 // Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
 function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color, onCommit, onDelete = null) {
+  if (appShell.classList.contains("signing")) endSigning();
   if (activeEditorSession) activeEditorSession.commit();
   document.querySelectorAll(".inline-editor-wrap").forEach((el) => el.remove());
 
@@ -2834,13 +2888,13 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     });
   }
 
-  const crop = state.crops[pageIdx];
+  const crop = cropSelection?.index === pageIdx ? cropSelection.rect : null;
   if (crop) {
     ctx.save();
     ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
     ctx.fillRect(0, 0, w, h);
     ctx.clearRect(crop.x * w, crop.y * h, crop.width * w, crop.height * h);
-    ctx.strokeStyle = "#38bdf8";
+    ctx.strokeStyle = "#ed2029";
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
     ctx.strokeRect(crop.x * w, crop.y * h, crop.width * w, crop.height * h);
@@ -3297,9 +3351,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
   const normCoords = (e) => {
     const rect = canvas.getBoundingClientRect();
+    const crop = state.tool === "crop" && state.crops[pageIdx];
     return {
-      nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
-      ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+      nx: Math.max(crop ? crop.x : 0, Math.min(crop ? crop.x + crop.width : 1, (e.clientX - rect.left) / rect.width)),
+      ny: Math.max(crop ? crop.y : 0, Math.min(crop ? crop.y + crop.height : 1, (e.clientY - rect.top) / rect.height)),
     };
   };
 
@@ -3979,7 +4034,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
 
     if (state.tool === "crop") {
-      activeDraft = { kind: "crop", x: nx, y: ny, width: 0, height: 0, before: historySnapshot() };
+      setCropSelection(null);
+      redrawAllOverlays();
+      activeDraft = { kind: "crop", x: nx, y: ny, width: 0, height: 0, pointer: e.pointerId };
     }
   });
 
@@ -4070,7 +4127,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     } else if (activeDraft.kind === "crop") {
       activeDraft.width = nx - activeDraft.x;
       activeDraft.height = ny - activeDraft.y;
-      state.crops[pageIdx] = normalizeRect(activeDraft);
+      setCropSelection({ index: pageIdx, rect: normalizeRect(activeDraft) });
       drawOverlay(canvas, pageIdx);
       return;
     } else {
@@ -4115,14 +4172,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     if (!activeDraft) return;
 
     if (activeDraft.kind === "crop") {
-      const norm = normalizeRect(activeDraft);
-      pushHistory(activeDraft.before);
-      if (norm.width > 0.05 && norm.height > 0.05) {
-        state.crops[pageIdx] = norm;
-        showToast("Crop region set for this page");
-      } else {
-        delete state.crops[pageIdx];
-      }
+      if (activeDraft.pointer !== event.pointerId) return;
+      const { nx, ny } = normCoords(event);
+      const rect = normalizeRect({ ...activeDraft, width: nx - activeDraft.x, height: ny - activeDraft.y });
+      const valid = event.type === "pointerup" && state.tool === "crop" &&
+        rect.width * canvas.clientWidth >= 3 && rect.height * canvas.clientHeight >= 3;
+      setCropSelection(valid ? { index: pageIdx, rect } : null);
       activeDraft = null;
       drawOverlay(canvas, pageIdx);
       return;
@@ -4248,9 +4303,11 @@ window.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
   if (!state.pdfDoc) return;
   if (e.key === "Escape") {
-    if (sampleCoverId) stopCoverSampling();
+    if (state.tool === "crop") setActiveTool("select");
+    else if (sampleCoverId) stopCoverSampling();
     else if (sidebarEl.classList.contains("open")) closeMobileSidebar();
     else if (!activeEditorSession && !searchBar.classList.contains("hidden")) searchCloseBtn.click();
+    else if (appShell.classList.contains("signing")) endSigning();
     else if (!activeEditorSession && (images.picking() || getSelectedItem()?.kind === "image")) images.finish();
     return;
   }
@@ -4258,7 +4315,7 @@ window.addEventListener("keydown", (e) => {
   const isTyping =
     ["INPUT", "TEXTAREA"].includes(active?.tagName) ||
     Boolean(active?.isContentEditable);
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && !appShell.classList.contains("signing")) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
     e.preventDefault();
     prepareOutput(true);
     return;
@@ -4270,6 +4327,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (isTyping) return;
+  if (state.tool === "crop" && e.key === "Enter" && !active?.matches("button:focus-visible")) applyCrop.click();
 
   if (e.code === "Space" && !state.spacePanning && !active?.matches("button:focus-visible")) {
     e.preventDefault();
