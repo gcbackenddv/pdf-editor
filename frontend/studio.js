@@ -1,3 +1,5 @@
+import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
+
 // The inspector edits the current inline selection or sets defaults for Add Text.
 export function setupStudio({ compact, addText, apply, remove }) {
   const el = id => document.getElementById(id);
@@ -39,13 +41,17 @@ export function setupStudio({ compact, addText, apply, remove }) {
   function sync() {
     const fmt = session?.fmt || defaults;
     const original = fmt.sourceFont?.split("+").pop();
-    const names = session?.original ? ["Sans", "Serif", "Mono"] : ["Roboto Flex", "Roboto Serif", "Source Code Pro"];
-    names.forEach((name, i) => family.options[i].textContent = name);
-    family.value = fmt.fontFamily;
-    if (original && family.selectedIndex >= 0) family.selectedOptions[0].textContent = original;
-    weight.value = fmt.fontWeight;
-    if (!weight.value) {
-      weight.add(new Option(String(fmt.fontWeight), fmt.fontWeight));
+    const familyKey = JSON.stringify([session?.original, original, fmt.fontFamily]);
+    if (family.dataset.key !== familyKey) {
+      family.dataset.key = familyKey;
+      family.replaceChildren(...familyOptions(session?.original).map(({key, label}) =>
+        new Option(original && key === fmt.fontFamily ? original : label, key)));
+      family.value = fmt.fontFamily;
+    }
+    const weightKey = fmt.fontFamily + ":" + fmt.fontWeight;
+    if (weight.dataset.key !== weightKey) {
+      weight.dataset.key = weightKey;
+      weight.replaceChildren(...weightOptions(fmt).map(w => new Option(w.label, w.weight)));
       weight.value = fmt.fontWeight;
     }
     if (document.activeElement !== size) size.value = Number(fmt.fontSize.toFixed(2));
@@ -71,7 +77,14 @@ export function setupStudio({ compact, addText, apply, remove }) {
     session?.change(key, value);
     sync();
   }
-  family.onchange = () => change("fontFamily", family.value);
+  function chooseFamily(key) {
+    const { min, max } = families[key];
+    const fmt = session?.fmt || defaults;
+    const adjusted = Math.min(max, Math.max(min, fmt.fontWeight));
+    change("fontFamily", key);
+    if (fmt.fontWeight !== adjusted) change("fontWeight", adjusted);
+  }
+  family.onchange = () => chooseFamily(family.value);
   weight.onchange = () => change("fontWeight", Number(weight.value));
   function setSize(n) {
     size.value = Math.max(2, Math.min(200, n));
@@ -103,7 +116,7 @@ export function setupStudio({ compact, addText, apply, remove }) {
   };
   sync();
   return {
-    defaults, sync, show,
+    defaults, sync, show, chooseFamily,
     contains: target => panel.contains(target) || toggle.contains(target),
     bind(fmt, change, original = false) {
       session = fmt ? { fmt, change, original } : null;
