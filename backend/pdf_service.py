@@ -9,8 +9,9 @@ import math
 import pymupdf as fitz
 
 from backend.embedded_fonts import complete_face, embedded_fonts, font_names, installed_face
-from backend.editor_fonts import editor_face
+from backend.editor_fonts import CUSTOM_FAMILIES, EDITOR_FAMILIES, editor_face
 from backend.models import EditRequest, TextOp, TextRun
+from backend.script_fonts import FONT_DIR, remove_redacted_tags, restore_script_lines, script_runs, tag_form
 from backend.pdf_images import change_images, image_placements
 from backend.type3_fonts import outline_faces
 
@@ -237,6 +238,7 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                             font_weights[face] = embedded_weight
                         fonts[face] = encoded
             raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
+            restore_script_lines(page, raw_dict["blocks"])
             paragraphs_out = []
             raw_lines = []
 
@@ -496,10 +498,25 @@ def _rich_text(edit, resources, embedded, outline_names, outlines, families, lin
                          f"font-style:{'italic' if run.italic else 'normal'}}}")
         return alias
 
-    def added_face(run, bengali):
-        family = run.font_family.title()
+    def script_face(run, script):
+        if script == "Bengali":
+            return added_face(run, True)
+        weight = run.font_weight or (700 if run.bold else 400)
+        style = "Bold" if weight >= 600 else "Regular"
+        alias = f"NotoSans{script}{style}"
+        if alias not in faces:
+            path = FONT_DIR / f"NotoSans{script}-{style}.ttf"
+            data = path.read_bytes()
+            archive.add(data, path.name)
+            faces[alias] = fitz.Font(fontbuffer=data)
+            rules.append(f"@font-face {{font-family:{alias};src:url({path.name});"
+                         f"font-weight:{700 if style == 'Bold' else 400}}}")
+        return alias
+
+    def added_face(run, bengali=False):
+        family = EDITOR_FAMILIES[run.font_family]
         if bengali:
-            family = "BengaliSerif" if family == "Serif" else "BengaliSans"
+            family = "BengaliSerif" if family in {"Serif", "BengaliSerif", "Lora", "Playfair"} else "BengaliSans"
         weight = run.font_weight or (700 if run.bold else 400)
         italic = run.italic
         alias = f"Editor{family}{weight}" + ("Italic" if italic else "")
@@ -512,39 +529,47 @@ def _rich_text(edit, resources, embedded, outline_names, outlines, families, lin
         return alias
 
     pieces = []
-    for run in runs:
-        if isinstance(edit, TextOp) and not run.source_font:
-            # Keep Bengali consonant clusters and joiners in one shaping run.
-            for bengali, chars in groupby(run.text, lambda c: "\u0980" <= c <= "\u09ff" or c in "\u200c\u200d"):
-                pieces.append((run, "".join(chars), added_face(run, bengali)))
-            continue
-        alias = aliases.get(run.source_font)
-        if (run.source_font or "").startswith("Type3 ("):
-            alias = outline_names.get(run.source_font)
-            if not alias or run.font_weight not in (None, outlines[alias][1]) or run.italic:
-                pieces.append((run, run.text, fallback(run)))
+    for source_run in runs:
+        for script, text in script_runs(source_run.text):
+            if script:
+                original = aliases.get(source_run.source_font)
+                if (original and source_run.font_family not in CUSTOM_FAMILIES
+                        and all(faces[original].has_glyph(ord(c)) for c in text if not c.isspace())):
+                    pieces.append((source_run, text, original))
+                else:
+                    pieces.append((source_run, text, script_face(source_run, script)))
                 continue
-            if alias not in faces:
-                data, weight = outlines[alias]
-                archive.add(data, alias + ".otf")
-                faces[alias] = fitz.Font(fontbuffer=data)
-                rules.append(f"@font-face {{font-family:{alias};src:url({alias}.otf);"
-                             f"font-weight:{weight}}}")
+            run = source_run if text == source_run.text else source_run.model_copy(update={"text": text})
+            if run.font_family in CUSTOM_FAMILIES or (isinstance(edit, TextOp) and not run.source_font):
+                pieces.append((run, text, added_face(run)))
+                continue
+            alias = aliases.get(run.source_font)
+            if (run.source_font or "").startswith("Type3 ("):
+                alias = outline_names.get(run.source_font)
+                if not alias or run.font_weight not in (None, outlines[alias][1]) or run.italic:
+                    pieces.append((run, run.text, fallback(run)))
+                    continue
+                if alias not in faces:
+                    data, weight = outlines[alias]
+                    archive.add(data, alias + ".otf")
+                    faces[alias] = fitz.Font(fontbuffer=data)
+                    rules.append(f"@font-face {{font-family:{alias};src:url({alias}.otf);"
+                                 f"font-weight:{weight}}}")
 
-        # MuPDF silently substitutes regular serif for unsupported letters
-        # inside a custom face. Match the editor's fallback for just those
-        # Latin characters, leaving complex scripts together for shaping.
-        if not alias:
-            pieces.append((run, run.text, None))
-            continue
-        face = faces[alias]
-        missing = {c for c in set(run.text) if 0x20 <= ord(c) <= 0x024F and not face.has_glyph(ord(c))}
-        if not missing:
-            pieces.append((run, run.text, alias))
-            continue
-        replacement = fallback(run)
-        for use_fallback, letters in groupby(run.text, missing.__contains__):
-            pieces.append((run, "".join(letters), replacement if use_fallback else alias))
+            # MuPDF silently substitutes regular serif for unsupported letters
+            # inside a custom face. Match the editor's fallback for just those
+            # Latin characters, leaving complex scripts together for shaping.
+            if not alias:
+                pieces.append((run, run.text, None))
+                continue
+            face = faces[alias]
+            missing = {c for c in set(run.text) if 0x20 <= ord(c) <= 0x024F and not face.has_glyph(ord(c))}
+            if not missing:
+                pieces.append((run, run.text, alias))
+                continue
+            replacement = fallback(run)
+            for use_fallback, letters in groupby(run.text, missing.__contains__):
+                pieces.append((run, "".join(letters), replacement if use_fallback else alias))
 
     css = "body {margin:0;padding:0}" + "".join(rules)
     return _runs_to_html(pieces, edit.alignment, line_height), css, archive, baseline
@@ -555,7 +580,7 @@ def _insert_standard_line(page, rect, edit, resources):
     if len(edit.runs) != 1 or edit.alignment != "left":
         return False
     run = edit.runs[0]
-    if (run.underline or run.strike or run.bg_color or not run.text.isascii() or not run.text.isprintable()
+    if (run.font_family in CUSTOM_FAMILIES or run.underline or run.strike or run.bg_color or not run.text.isascii() or not run.text.isprintable()
             or not run.source_font):
         return False
     fontname = _resolve_pymupdf_font(run.font_family, run.bold or (run.font_weight or 0) >= 600, run.italic)
@@ -572,18 +597,17 @@ def _insert_standard_line(page, rect, edit, resources):
     return True
 
 
-def _insert_sized_html(page, rect, content, **options):
+def _insert_sized_html(page, rect, content, runs, **options):
     # Keep the selected point sizes when browser and PDF line wrapping differ.
     rect = rect & page.rect
     if not rect.is_empty:
         spare, _ = page.insert_htmlbox(rect, content, scale_low=1, **options)
-        if spare >= 0:
-            return
-        if rect.y1 < page.rect.y1:
+        if spare < 0 and rect.y1 < page.rect.y1:
             rect.y1 = page.rect.y1
             spare, _ = page.insert_htmlbox(rect, content, scale_low=1, **options)
-            if spare >= 0:
-                return
+        if spare >= 0:
+            tag_form(page, "".join(run.text for run in runs))
+            return
     raise ValueError(f"Text on page {page.number + 1} does not fit at the selected font size. "
                      "Widen the text box or move it higher on the page.")
 
@@ -697,6 +721,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             if img.page_index in redacted_pages:
                 _insert_image(doc[img.page_index], img)
         for p_idx in redacted_pages:
+            remove_redacted_tags(doc[p_idx])
             doc[p_idx].apply_redactions()
 
         replaced_pages: set[int] = set()
@@ -707,6 +732,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 page.add_redact_annot(rect, fill=False)
                 replaced_pages.add(rep.page_index)
         for p_idx in replaced_pages:
+            remove_redacted_tags(doc[p_idx])
             doc[p_idx].apply_redactions(
                 images=fitz.PDF_REDACT_IMAGE_NONE,
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE,
@@ -728,6 +754,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             )
             if rep.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(rep.bg_color))
+            if not rep.runs and (rep.font_family in CUSTOM_FAMILIES or not rep.new_text.isascii()):
+                run = TextRun.model_validate({**rep.model_dump(), "text": rep.new_text})
+                rep = rep.model_copy(update={"runs": [run]})
             if rep.runs:
                 resources = source_fonts.get(rep.page_index, ())
                 if _insert_standard_line(page, rect, rep, resources):
@@ -739,7 +768,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 text_rect = fitz.Rect(rect)
                 html_baseline = 0.8 + (line_height - 1) / 2
                 text_rect.y0 += (baseline - html_baseline) * rep.runs[0].font_size
-                _insert_sized_html(page, text_rect, content, css=css, archive=archive)
+                _insert_sized_html(page, text_rect, content, rep.runs, css=css, archive=archive)
                 continue
             fontname = _resolve_pymupdf_font(
                 rep.font_family,
@@ -911,7 +940,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             # width can be slightly narrower than the same line in MuPDF.
             if t.auto_width and t.alignment == "left":
                 rect.x1 = page.rect.x1
-            if not t.runs and t.font_weight is not None:
+            if not t.runs and (t.font_weight is not None or t.font_family in CUSTOM_FAMILIES or not t.text.isascii()):
                 run = TextRun(text=t.text, font_size=t.font_size, font_family=t.font_family,
                               font_weight=t.font_weight, bold=t.bold, italic=t.italic,
                               underline=t.underline, color=t.color, alpha=round(t.opacity * 255))
@@ -920,7 +949,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 content, css, archive, _ = _rich_text(
                     t, source_fonts.get(t.page_index, ()), embedded, outline_names, outlines, families
                 )
-                _insert_sized_html(page, rect, content, css=css, archive=archive)
+                _insert_sized_html(page, rect, content, t.runs, css=css, archive=archive)
                 continue
             t_font = _resolve_pymupdf_font(
                 t.font_family,
