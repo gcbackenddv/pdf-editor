@@ -14,10 +14,15 @@
       <div class="toolbar-left">
         <button id="back-btn" class="icon-btn hidden" title="Back / Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
         <button id="sidebar-toggle-btn" class="icon-btn" title="Pages" aria-controls="sidebar" aria-expanded="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
-        <label class="icon-btn open-pill" for="pdf-upload" title="Open PDF">
-          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 4a8 8 0 1 1-6 4M10 1 7 4l3 3"/></svg><span>Edit PDF</span>
-          <input id="pdf-upload" type="file" accept="application/pdf" hidden />
-        </label>
+        <svg class="editor-logo" fill="none" width="28" height="32" viewBox="0 0 56 64" aria-hidden="true">
+          <g id="pdf-mark">
+            <path d="M13 2h21l16 16v38a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V8a6 6 0 0 1 6-6Z" stroke="currentColor" stroke-width="3"/>
+            <path d="M34 3v12a3 3 0 0 0 3 3h12" stroke="currentColor" stroke-width="3"/>
+            <rect x="1" y="26" width="43" height="24" rx="5" fill="currentColor"/>
+            <text x="22" y="43" text-anchor="middle" fill="white" font-size="15" font-weight="700">PDF</text>
+          </g>
+        </svg>
+        <span class="editor-name">Edit PDF</span>
       </div>
 
       <div class="toolbar-center">
@@ -33,7 +38,6 @@
 
       </div>
 
-      <button id="sign-done" class="save-link hidden">Done</button>
 
       <!-- Shown when inline text editor is active (matches reference ✓ bar) -->
       <div class="toolbar-right hidden" id="edit-header-actions">
@@ -89,12 +93,10 @@
         <div id="empty-state" class="empty-state">
           <div class="picker-screen">
             <svg class="picker-icon" viewBox="0 0 56 64" aria-hidden="true" fill="none">
-              <path d="M13 2h21l16 16v38a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V8a6 6 0 0 1 6-6Z" stroke="currentColor" stroke-width="3"/>
-              <path d="M34 3v12a3 3 0 0 0 3 3h12" stroke="currentColor" stroke-width="3"/>
-              <rect x="1" y="26" width="43" height="24" rx="5" fill="currentColor"/>
-              <text x="22" y="43" text-anchor="middle" fill="white" font-size="15" font-weight="700">PDF</text>
+              <use href="#pdf-mark"/>
             </svg>
             <h1 class="picker-heading">Open a PDF</h1>
+            <input id="pdf-upload" type="file" accept="application/pdf" hidden />
             <button class="file-choice" id="choose-local-file" type="button">
               <span class="folder-icon" aria-hidden="true"></span>
               Choose PDF file
@@ -110,7 +112,11 @@
         <div id="panel-actions">
           <section id="crop-controls" class="hidden">
             <strong>Crop page</strong>
-            <p>Drag on the page to select the area to keep.</p>
+            <p>Drag to select the area to keep, then click OK.</p>
+            <div class="crop-buttons">
+              <button id="cancel-crop" class="pill-btn">Cancel</button>
+              <button id="apply-crop" class="pill-btn" disabled>OK</button>
+            </div>
             <button id="reset-crop" class="pill-btn">Reset crop</button>
           </section>
           <section id="whiteout-help" class="hidden">
@@ -324,9 +330,11 @@
       </div>
     </div>
     <nav id="sign-dock" class="hidden" aria-label="Signing tools">
+      <strong>Signing tools</strong>
       <button data-sign="sign"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg>Sign</button>
       <button data-sign="stamp"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14M3 17h18v-3l-6-2c-1-2 1-4 1-6a4 4 0 0 0-8 0c0 2 2 4 1 6l-6 2z"/></svg>Stamp</button>
       <button data-sign="date"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 10h18m-13 5h2m4 0h2"/></svg>Date</button>
+      <button id="sign-done" class="save-link">Done</button>
     </nav>
     <nav class="bottom-dock" id="tools-bar">
       <button class="dock-btn active" data-tool="select" title="Drag to move text or items · Shift + drag to select text">
@@ -349,7 +357,7 @@
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 13 9-10 5 4-9 10zM7.5 14.5l-3 3.5 3 2 3-3M3 21h11"/></svg>
         <span class="dock-label">Highlight</span>
       </button>
-      <button class="dock-btn" data-tool="signature" title="Add Signature">
+      <button class="dock-btn" data-tool="signature" title="Add Signature" aria-controls="sign-dock" aria-expanded="false">
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c4-2 10-9 10-12 0-2-2-2-3 0-2 3-4 12-2 12 1 0 3-2 4-4 0 2 0 4 2 4 2 0 3-2 4-2 1 0 2 1 3 1M3 21h18"/></svg>
         <span class="dock-label">Sign</span>
       </button>
@@ -436,7 +444,6 @@
         <label id="sig-entry-label" for="sig-entry">Enter your name</label>
         <input id="sig-entry" type="text" maxlength="100" autocomplete="off">
         <div id="sig-preview-section"><span>Live Preview</span><div id="sig-preview"></div></div>
-        <fieldset id="sig-fonts"><legend>Font style</legend></fieldset>
         <label class="sig-range">Size <input id="sig-size" type="range" min="8" max="72" value="24"><output for="sig-size">24 pt</output></label>
         <fieldset id="sig-weights"><legend>Weight</legend><div class="sig-weights"></div></fieldset>
       </section>
@@ -445,9 +452,23 @@
         <label class="sig-source">Gallery <input type="file" accept="image/*" id="sig-gallery"></label>
         <label class="sig-source">Camera <input type="file" accept="image/*" capture="environment" id="sig-camera"></label>
         <img id="sig-photo" alt="Selected image preview" hidden>
+        <label id="sig-background" hidden>
+          <input type="checkbox" id="sig-remove-background" checked> Remove background
+        </label>
         <p id="sig-error" role="status"></p>
       </section>
-      <fieldset id="sig-colors"><legend>Color</legend><div class="sig-colors"></div></fieldset>
+      <fieldset id="sig-colors">
+        <legend>Color</legend>
+        <div class="sig-colors"></div>
+        <div class="sig-custom">
+          <label for="sig-color">
+            <input id="sig-color" type="color" value="#000000">
+            <i aria-hidden="true"></i>Custom color
+          </label>
+          <input id="sig-hex" type="text" value="#000000" aria-label="Hex color" maxlength="7" autocomplete="off" spellcheck="false">
+        </div>
+      </fieldset>
+      <fieldset id="sig-fonts"><legend>Font style</legend></fieldset>
     </div>
     <div class="sig-footer"><p id="sig-font-error" role="alert" hidden>Could not load this font. Try again or choose another style.</p><button id="sig-use-btn">Done</button></div>
   </dialog>
