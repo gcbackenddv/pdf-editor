@@ -473,40 +473,35 @@ html, body {
 }
 
 .picker-screen {
-  width: min(100%, 360px);
-  padding: clamp(20px, 4vw, 32px);
+  width: min(100%, 400px);
+  padding: clamp(24px, 5vw, 42px);
+  text-align: center;
   border: 1px solid var(--border);
-  border-radius: 18px;
-  background: var(--surface);
-  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 5px 22px #0000000a;
 }
-
-.picker-heading {
-  margin: 0 0 20px;
-  font-size: 22px;
-  line-height: 1.25;
-  letter-spacing: -0.025em;
-}
-
+.empty-state.dragging .picker-screen { outline: 2px dashed var(--primary); outline-offset: 6px }
+.picker-icon { width: 50px; color: var(--primary) }
+.picker-heading { margin: 16px 0 24px; font-size: 24px; letter-spacing: -.6px }
+.picker-screen p { color: var(--muted); font-size: 14px; margin: 14px 0 0 }
 .file-choice {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
+  gap: 12px;
   width: 100%;
-  min-height: 54px;
-  padding: 12px 18px;
+  min-height: 48px;
+  padding: 12px;
   border: 0;
-  border-radius: 10px;
-  background: var(--primary-hover);
+  border-radius: 8px;
+  background: var(--primary);
   color: white;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
-
-.file-choice:hover {
-  background: #ad201c;
-}
+.file-choice:hover { background: var(--primary-hover) }
 
 .file-choice:focus-visible, .dock-btn:focus-visible {
   outline: 2px solid var(--blue);
@@ -531,11 +526,6 @@ html, body {
   border: 2px solid currentColor;
   border-bottom: 0;
   border-radius: 3px 3px 0 0;
-}
-
-.file-choice-arrow {
-  margin-left: auto;
-  font-size: 20px;
 }
 
 .pages-container {
