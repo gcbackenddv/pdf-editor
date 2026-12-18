@@ -1,32 +1,44 @@
+import { removePaper } from "/ink.js?v=1";
+
 // Keep source pixels out of undo snapshots. Only a changed placement needs
 // decoding or a replacement image in the saved PDF.
 export function setupImages({
   state, getSelectedItem, currentPage, setActiveTool, placeCenteredImage,
   pushHistory, syncHistoryButtons, redraw, refreshBackground, deleteSelectedItem,
-  rotateRect, showToast, uid, openCopyDialog,
+  rotateRect, showToast, uid, openCopyDialog, showImageCrop,
 }) {
   const tools = document.querySelector("#image-tools");
   const options = document.querySelector("#image-options");
+  const title = tools.querySelector("h2");
+  const icon = tools.querySelector(".inspector-icon");
+  const imageIcon = icon.firstElementChild;
+  const signTitle = document.querySelector("#sign-dock h2");
+  const signIcon = document.querySelector("#sign-dock .inspector-icon");
+  const signingIcons = {
+    Signature: document.querySelector('[data-sign="sign"] svg'),
+    Stamp: document.querySelector('[data-sign="stamp"] svg'),
+    Image: imageIcon,
+  };
+  const thumbnail = document.querySelector("#image-preview");
+  const background = tools.querySelector('[data-image="background"]');
   const opacity = document.querySelector("#image-opacity");
   const upload = document.querySelector("#image-upload");
-  const dialog = document.querySelector("#image-crop");
-  const form = dialog.querySelector("form");
-  const preview = dialog.querySelector("canvas");
   const catalog = new Map();
   const assets = new Map();
   let picking = false;
   let replacement = null;
-  let cropItem = null;
   let editingOpacity = false;
   let selectedId = null;
+  let thumbnailKey = null;
   let assetNumber = 0;
 
   function reset() {
     selectedId = null;
+    thumbnailKey = null;
     catalog.clear();
     assets.clear();
     picking = false;
-    replacement = cropItem = null;
+    replacement = null;
     state.imagesReady = false;
   }
 
@@ -76,7 +88,7 @@ export function setupImages({
   }
 
   function isOriginal(item) {
-    return item.imageIndex != null && !item.modified;
+    return item.imageIndex != null && !item.modified && !item.backgroundSource;
   }
 
   function removals(pageIndex) {
@@ -87,32 +99,85 @@ export function setupImages({
   }
 
   function markChanged(item) {
-    if (!isOriginal(item)) return;
+    if (item.imageIndex == null || item.modified) return;
     item.modified = true;
-    refreshBackground(item.pageIndex);
+    if (!item.backgroundSource) refreshBackground(item.pageIndex);
+  }
+
+  function isEditable(item) {
+    return item?.kind === "image" && item.signMark?.name !== "date";
   }
 
   function selected() {
     const item = getSelectedItem();
-    return state.tool === "select" && item?.kind === "image" && !item.signMark ? item : null;
+    return state.tool === "select" && isEditable(item) ? item : null;
+  }
+
+  function transformPatch(item, action) {
+    if (action === "rotate") return { angle: ((item.angle || 0) + 90) % 360 };
+    if (action === "lock") return { freeResize: !item.freeResize };
+    if (action === "lock-position") return { positionLocked: !item.positionLocked };
+    if (action === "flipX" || action === "flipY") return { [action]: !item[action] };
+  }
+
+  function syncTransforms(root, item) {
+    const slider = root.querySelector('input[type="range"]');
+    slider.value = Math.round((item.opacity ?? 1) * 100);
+    syncOpacity(slider);
+    const pressed = { flipX: item.flipX, flipY: item.flipY, lock: !item.freeResize, "lock-position": item.positionLocked };
+    for (const button of root.querySelectorAll(".image-transform [aria-pressed]")) {
+      button.setAttribute("aria-pressed", String(!!pressed[button.dataset.image || button.dataset.adjust]));
+    }
+  }
+
+  function syncOpacity(opacity) {
+    opacity.nextElementSibling.value = opacity.value + "%";
+    const fraction = (opacity.value - opacity.min) / (opacity.max - opacity.min);
+    opacity.style.setProperty("--progress", fraction * 100 + "%");
   }
 
   function sync() {
     const item = selected();
     if (!state.pdfDoc || state.tool !== "select") picking = false;
     tools.classList.toggle("hidden", !item && !picking);
+    const mark = item?.signMark?.name;
+    const heading = mark === "signature" ? "Signature" : mark === "stamp" ? "Stamp" : "Image";
+    const signHeading = item ? heading : "Sign";
+    if (signTitle.textContent !== signHeading) {
+      signTitle.textContent = signHeading;
+      signIcon.replaceChildren((signingIcons[signHeading] || signingIcons.Signature).cloneNode(true));
+    }
+    if (title.textContent !== heading) {
+      title.textContent = heading;
+      icon.replaceChildren(signingIcons[heading].cloneNode(true));
+    }
     options.classList.toggle("hidden", !item);
     document.querySelector("#image-hint").classList.toggle("hidden", !!item);
     if (selectedId !== item?.id) {
-      tools.querySelector(".image-actions").scrollLeft = 0;
+      tools.scrollTop = 0;
       selectedId = item?.id;
       editingOpacity = false;
-      if (item) load(item).catch(report);
+      if (item) {
+        load(item).catch(report);
+        // The mobile controls reduce the page viewport after the mark is placed.
+        if (item.signMark && matchMedia("(max-width: 900px)").matches) {
+          requestAnimationFrame(() => {
+            if (selected() !== item) return;
+            const frame = viewport.querySelector(".shape-selection:not([hidden])");
+            if (!frame) return;
+            const box = frame.getBoundingClientRect(), view = viewport.getBoundingClientRect();
+            if (box.bottom + 18 > view.bottom || box.top - 18 < view.top) {
+              viewport.scrollTop += (box.top + box.bottom - view.top - view.bottom) / 2;
+            }
+          });
+        }
+      }
     }
     if (!item) return;
-    opacity.value = Math.round((item.opacity ?? 1) * 100);
-    opacity.nextElementSibling.value = opacity.value + "%";
-    tools.querySelector('[data-image="lock"]').setAttribute("aria-pressed", String(!item.freeResize));
+    syncTransforms(tools, item);
+    background.classList.toggle("active", !!item.backgroundSource);
+    background.querySelector("span").textContent = item.backgroundSource ? "Restore background" : "Remove background";
+    background.title = item.backgroundSource ? "Restore the original background" : "Remove a plain or paper background";
     tools.querySelector('[data-image="reset"]').hidden = item.imageIndex == null;
   }
 
@@ -161,6 +226,42 @@ export function setupImages({
     return output;
   }
 
+  // Page images and signing marks share the same immutable pixels. Copies and
+  // history entries only need source keys and their own transform settings.
+  function storeImage(original, transparent = null) {
+    const key = "upload-" + ++assetNumber;
+    assets.set(key, { image: original, ready: Promise.resolve(original) });
+    if (transparent) assets.set("cutout-" + key, { image: transparent, ready: Promise.resolve(transparent) });
+    return key;
+  }
+
+  function imageSource(key, removeBackground) {
+    return removeBackground && assets.has("cutout-" + key)
+      ? { source: "cutout-" + key, backgroundSource: key }
+      : { source: key, backgroundSource: null };
+  }
+
+  function getSources(item) {
+    const key = item.backgroundSource || item.source;
+    return { key, original: assets.get(key).image, transparent: assets.get("cutout-" + key)?.image };
+  }
+
+  function aspect(item) {
+    const { original } = getSources(item);
+    const { left = 0, right = 0, top = 0, bottom = 0 } = item.crop || {};
+    return original.width * (1 - left - right) / (original.height * (1 - top - bottom));
+  }
+
+  function cutoutImage(image) {
+    const result = canvas(image.width, image.height);
+    const ctx = result.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, result.width, result.height);
+    if (!removePaper(pixels)) return null;
+    ctx.putImageData(pixels, 0, 0);
+    return result;
+  }
+
   function load(item) {
     const key = item.source;
     if (!assets.has(key)) {
@@ -175,6 +276,32 @@ export function setupImages({
     return assets.get(key).ready;
   }
 
+  async function toggleBackground(item) {
+    const original = item.backgroundSource || item.source;
+    const cutout = "cutout-" + original;
+    if (!item.backgroundSource && !assets.has(cutout)) {
+      background.disabled = true;
+      try {
+        const image = await load(item);
+        if (selected() !== item || item.source !== original) return;
+        const result = cutoutImage(image);
+        if (!result) {
+          showToast("No clear background found. Try an image with a plain background.");
+          return;
+        }
+        assets.set(cutout, { image: result, ready: Promise.resolve(result) });
+      } finally {
+        background.disabled = false;
+      }
+    }
+    pushHistory();
+    Object.assign(item, imageSource(original, !item.backgroundSource));
+    // Restoring an otherwise untouched PDF image reuses its original PDF object.
+    if (item.imageIndex != null && !item.modified) refreshBackground(item.pageIndex);
+    sync();
+    redraw();
+  }
+
   function drawPixels(ctx, image, item, width, height) {
     const { left = 0, right = 0, top = 0, bottom = 0 } = item.crop || {};
     ctx.save();
@@ -185,6 +312,36 @@ export function setupImages({
     ctx.restore();
   }
 
+  function drawCentered(ctx, image, item, width, height) {
+    const sideways = (item.rotation || 0) % 180 !== 0;
+    ctx.rotate((item.rotation || 0) * Math.PI / 180);
+    drawPixels(ctx, image, item, sideways ? height : width, sideways ? width : height);
+  }
+
+  function syncPreview(item, w, h) {
+    const image = assets.get(item.source)?.image;
+    const width = item.width * w, height = item.height * h;
+    // Moving an image on the page doesn't change its preview.
+    const key = JSON.stringify([item.source, !!image, width, height, item.angle,
+      item.rotation, item.flipX, item.flipY, item.crop, item.opacity]);
+    if (thumbnailKey === key) return;
+    thumbnailKey = key;
+    const ctx = thumbnail.getContext("2d");
+    ctx.clearRect(0, 0, thumbnail.width, thumbnail.height);
+    if (!image || !width || !height) return;
+    const angle = (item.angle || 0) * Math.PI / 180;
+    const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
+    const scale = Math.min((thumbnail.width - 32) / (width * c + height * s),
+      (thumbnail.height - 32) / (width * s + height * c));
+    ctx.save();
+    ctx.translate(thumbnail.width / 2, thumbnail.height / 2);
+    ctx.scale(scale, scale);
+    ctx.rotate(angle);
+    ctx.globalAlpha = item.opacity ?? 1;
+    drawCentered(ctx, image, item, width, height);
+    ctx.restore();
+  }
+
   function draw(ctx, item, w, h) {
     if (isOriginal(item)) return;
     const image = assets.get(item.source)?.image;
@@ -192,19 +349,31 @@ export function setupImages({
       load(item).catch(() => {});
       return;
     }
-    const sideways = (item.rotation || 0) % 180 !== 0;
     ctx.translate((item.x + item.width / 2) * w, (item.y + item.height / 2) * h);
-    ctx.rotate((item.rotation || 0) * Math.PI / 180);
-    drawPixels(ctx, image, item, sideways ? item.height * h : item.width * w,
-      sideways ? item.width * w : item.height * h);
+    drawCentered(ctx, image, item, item.width * w, item.height * h);
+  }
+
+  // Import previews and saved PNGs bake in rotation. PDF overlays apply it on the page.
+  function renderImage(image, item, rotate = true) {
+    const { left = 0, right = 0, top = 0, bottom = 0 } = item.crop || {};
+    const w = image.width * (1 - left - right), h = image.height * (1 - top - bottom);
+    const radians = rotate ? ((item.rotation || 0) + (item.angle || 0)) * Math.PI / 180 : 0;
+    const c = Math.abs(Math.cos(radians)), s = Math.abs(Math.sin(radians));
+    const output = canvas(w * c + h * s, w * s + h * c);
+    const ctx = output.getContext("2d");
+    ctx.translate(output.width / 2, output.height / 2);
+    ctx.rotate(radians);
+    ctx.globalAlpha = item.opacity ?? 1;
+    drawPixels(ctx, image, item, w, h);
+    return output;
   }
 
   async function encode(item, mode = "overlay") {
     const image = await load(item);
-    const { left = 0, right = 0, top = 0, bottom = 0 } = item.crop || {};
-    const w = image.width * (1 - left - right), h = image.height * (1 - top - bottom);
     let output;
     if (mode === "replace") {
+      const { left = 0, right = 0, top = 0, bottom = 0 } = item.crop || {};
+      const w = image.width * (1 - left - right), h = image.height * (1 - top - bottom);
       // PDF applies its existing placement matrix to the new pixels. Undo
       // that orientation first, so a rotated page does not rotate them twice.
       const transform = catalog.get(item.id).transform.map(Math.round);
@@ -220,14 +389,7 @@ export function setupImages({
       ctx.globalAlpha = item.opacity ?? 1;
       drawPixels(ctx, image, item, 1, 1);
     } else {
-      const radians = mode === "download" ? ((item.rotation || 0) + (item.angle || 0)) * Math.PI / 180 : 0;
-      const c = Math.abs(Math.cos(radians)), s = Math.abs(Math.sin(radians));
-      output = canvas(w * c + h * s, w * s + h * c);
-      const ctx = output.getContext("2d");
-      ctx.translate(output.width / 2, output.height / 2);
-      ctx.rotate(radians);
-      ctx.globalAlpha = item.opacity ?? 1;
-      drawPixels(ctx, image, item, w, h);
+      output = renderImage(image, item, mode === "download");
     }
     const data = output.toDataURL("image/png");
     if (data === "data:,") throw new Error("Image too large to export");
@@ -235,7 +397,7 @@ export function setupImages({
   }
 
   function inPlace(item) {
-    if (!item.modified || item.imageIndex == null || item.angle) return false;
+    if (item.imageIndex == null || isOriginal(item) || item.angle) return false;
     const original = catalog.get(item.id);
     const delta = state.rotations[item.pageIndex] || 0;
     const box = rotateRect(original, delta);
@@ -264,7 +426,7 @@ export function setupImages({
       const delta = state.rotations[item.pageIndex] || 0;
       images.push({
         page_index: item.pageIndex, ...rotateRect(item, -delta),
-        data_url: item.signMark ? item.dataUrl : await encode(item),
+        data_url: await encode(item),
         rotation: ((item.rotation || 0) - delta + 360) % 360, angle: item.angle || 0,
       });
     }
@@ -284,12 +446,17 @@ export function setupImages({
     }
     const image = await decode(file);
     if (doc !== state.pdfDoc || (target && !state.items.includes(target))) return;
-    const source = "upload-" + ++assetNumber;
-    assets.set(source, { image, ready: Promise.resolve(image) });
+    const transparent = target?.signMark ? cutoutImage(image) : null;
+    const source = storeImage(image, transparent);
     if (target) {
       pushHistory();
       markChanged(target);
-      Object.assign(target, { source, crop: null, flipX: false, flipY: false, rotation: 0 });
+      Object.assign(target, imageSource(source, !!transparent), { crop: null, flipX: false, flipY: false, rotation: 0 });
+      if (target.signMark) {
+        const name = target.signMark.name;
+        target.signMark = { name, mode: name === "stamp" ? "stamp" : "import" };
+      }
+      sync();
       redraw();
     } else {
       placeCenteredImage({ source, aspect: image.width / image.height });
@@ -328,51 +495,19 @@ export function setupImages({
     redraw();
   }
 
-  function cropValues() {
-    return Object.fromEntries(Array.from(form.querySelectorAll("input"), el => [el.name, el.value / 100]));
+  function applyCrop(item, crop) {
+    if (item !== selected()) return;
+    const old = item.crop || {};
+    if (Object.keys(crop).every(side => crop[side] === (old[side] ?? 0))) return;
+    const ratio = (a, b) => (1 - crop[a] - crop[b]) / (1 - (old[a] || 0) - (old[b] || 0));
+    const sideways = (item.rotation || 0) % 180 !== 0;
+    const rx = ratio("left", "right"), ry = ratio("top", "bottom");
+    const width = Math.min(1, item.width * (sideways ? ry : rx));
+    const height = Math.min(1, item.height * (sideways ? rx : ry));
+    const x = Math.max(0, Math.min(1 - width, item.x + (item.width - width) / 2));
+    const y = Math.max(0, Math.min(1 - height, item.y + (item.height - height) / 2));
+    change(item, { crop, width, height, x, y });
   }
-
-  function previewCrop() {
-    const image = assets.get(cropItem.source).image;
-    const { left, right, top, bottom } = cropValues();
-    const ctx = preview.getContext("2d");
-    const { width, height } = preview;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(image, 0, 0, width, height);
-    ctx.fillStyle = "#0009";
-    ctx.beginPath();
-    ctx.rect(0, 0, width, height);
-    ctx.rect(left * width, top * height, (1-left-right) * width, (1-top-bottom) * height);
-    ctx.fill("evenodd");
-    ctx.strokeStyle = "white";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-
-  form.addEventListener("input", event => {
-    const opposite = { left:"right", right:"left", top:"bottom", bottom:"top" };
-    const slider = event.target;
-    slider.value = Math.min(Number(slider.value), 95 - Number(form.elements[opposite[slider.name]].value));
-    previewCrop();
-  });
-  document.querySelector("#image-crop-reset").onclick = () => {
-    for (const slider of form.querySelectorAll("input")) slider.value = 0;
-    previewCrop();
-  };
-  dialog.addEventListener("close", () => {
-    if (dialog.returnValue === "apply" && cropItem && cropItem === selected()) {
-      const item = cropItem, crop = cropValues(), old = item.crop || {};
-      const ratio = (a, b) => (1 - crop[a] - crop[b]) / (1 - (old[a] || 0) - (old[b] || 0));
-      const sideways = (item.rotation || 0) % 180 !== 0;
-      const rx = ratio("left", "right"), ry = ratio("top", "bottom");
-      const width = Math.min(1, item.width * (sideways ? ry : rx));
-      const height = Math.min(1, item.height * (sideways ? rx : ry));
-      const x = Math.max(0, Math.min(1 - width, item.x + (item.width - width) / 2));
-      const y = Math.max(0, Math.min(1 - height, item.y + (item.height - height) / 2));
-      change(item, { crop, width, height, x, y });
-    }
-    cropItem = null;
-  });
 
   opacity.addEventListener("input", () => {
     const item = selected();
@@ -383,7 +518,7 @@ export function setupImages({
     markChanged(item);
     item.opacity = value / 100;
     opacity.value = value;
-    opacity.nextElementSibling.value = opacity.value + "%";
+    syncOpacity(opacity);
     redraw();
   });
   opacity.addEventListener("change", () => { editingOpacity = false; });
@@ -397,7 +532,7 @@ export function setupImages({
 
   function nextImage() {
     const page = currentPage();
-    const choices = state.items.filter(it => it.pageIndex === page && it.kind === "image" && !it.signMark);
+    const choices = state.items.filter(it => it.pageIndex === page && isEditable(it));
     if (!choices.length) return showToast("No images on this page");
     const next = choices[(choices.indexOf(selected()) + 1) % choices.length];
     state.selectedId = next.id;
@@ -412,29 +547,30 @@ export function setupImages({
     if (action === "next") return nextImage();
     if (!item) return;
     if (action === "replace") return chooseFile(item);
+    if (action === "background") return toggleBackground(item);
     if (action === "delete") return deleteSelectedItem();
     if (action === "copy") return openCopyDialog();
-    if (action === "lock") {
-      item.freeResize = !item.freeResize;
+    if (action === "lock" || action === "lock-position") {
+      pushHistory();
+      Object.assign(item, transformPatch(item, action));
       sync();
     } else if (action === "reset") {
       pushHistory();
-      state.items[state.items.indexOf(item)] = originals().find(it => it.id === item.id);
+      const original = originals().find(it => it.id === item.id);
+      state.items[state.items.indexOf(item)] = { ...original, positionLocked: item.positionLocked, freeResize: item.freeResize };
       refreshBackground(item.pageIndex);
       sync();
       redraw();
     } else if (action === "duplicate") {
       pushHistory();
-      const copy = { ...item, id: uid(), imageIndex: null,
+      const copy = { ...item, id: uid(), imageIndex: null, positionLocked: false,
         x: Math.min(1 - item.width, item.x + 0.04), y: Math.min(1 - item.height, item.y + 0.04) };
       state.items.push(copy);
       state.selectedId = copy.id;
       syncHistoryButtons();
       redraw();
-    } else if (action === "flipX" || action === "flipY") {
-      change(item, { [action]: !item[action] });
-    } else if (action === "rotate") {
-      change(item, { angle: ((item.angle || 0) + 90) % 360 });
+    } else if (action === "flipX" || action === "flipY" || action === "rotate") {
+      change(item, transformPatch(item, action));
     } else if (action === "download") {
       const link = document.createElement("a");
       link.href = await encode(item, "download");
@@ -443,14 +579,7 @@ export function setupImages({
     } else if (action === "crop") {
       const image = await load(item);
       if (selected() !== item) return;
-      cropItem = item;
-      for (const slider of form.querySelectorAll("input")) slider.value = (item.crop?.[slider.name] || 0) * 100;
-      const scale = Math.min(800 / image.width, 600 / image.height);
-      preview.width = Math.max(1, Math.round(image.width * scale));
-      preview.height = Math.max(1, Math.round(image.height * scale));
-      previewCrop();
-      dialog.returnValue = "";
-      dialog.showModal();
+      showImageCrop(image, item.crop, crop => applyCrop(item, crop));
     }
   }
   tools.addEventListener("click", event => {
@@ -459,7 +588,7 @@ export function setupImages({
   });
 
   function open() {
-    if (!state.items.some(it => it.kind === "image" && !it.signMark) && state.imagesReady) {
+    if (!state.items.some(isEditable) && state.imagesReady) {
       chooseFile();
       return;
     }
@@ -471,7 +600,9 @@ export function setupImages({
 
   return {
     register, reset, syncCopies, copyId, originals, removals, inPlace, changes, markChanged, isOriginal,
-    draw, sync, operations, open, chooseFile, finish,
+    draw, sync, syncPreview, operations, open, chooseFile, finish,
+    isEditable, storeImage, getSources, imageSource, cutoutImage, aspect,
+    transformPatch, syncTransforms, renderImage,
     stopPicking: () => { picking = false; }, picking: () => picking,
   };
 }
