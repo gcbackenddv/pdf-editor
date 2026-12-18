@@ -1,3 +1,5 @@
+import { removePaper } from "/ink.js?v=1";
+
 const fonts = ['Allura', 'Alex Brush', 'Great Vibes', 'Sacramento', 'Dancing Script', 'Caveat'];
 
 function fontFamily(mode, index) {
@@ -15,6 +17,8 @@ export function setupSigning(onPlace) {
   const pen = el('sig-width');
   const preview = el('sig-preview');
   const done = el('sig-use-btn');
+  const picker = el('sig-color');
+  const hex = el('sig-hex');
   const styles = {
     type: { text: '', size: 24, weight: 400, color: inks[0], font: 0 },
     date: { text: '', size: 10, weight: 400, color: inks[0], font: 4 },
@@ -22,6 +26,18 @@ export function setupSigning(onPlace) {
   let mode = 'draw';
   let drawColor = inks[0];
   let photo = null;
+  const removeBackground = el('sig-remove-background');
+  const photoPreview = el('sig-photo');
+
+  function resetImport() {
+    photo = null;
+    photoPreview.hidden = true;
+    photoPreview.removeAttribute('src');
+    el('sig-background').hidden = true;
+    removeBackground.onchange = null;
+    el('sig-error').textContent = '';
+  }
+
   let fileVersion = 0;
   let pointer = null;
   let strokes = [];
@@ -57,19 +73,28 @@ export function setupSigning(onPlace) {
     });
     span.style.fontWeight = weight;
   }
+  function setInk(value) {
+    if (mode === 'draw') {
+      drawColor = value;
+      for (const stroke of strokes) stroke.color = value;
+      paintPad();
+    } else if (styles[mode]) {
+      styles[mode].color = value;
+    }
+    refresh();
+  }
+
   for (const color of inks) {
-    const span = choice(dialog.querySelector('.sig-colors'), 'signature-ink', color, '', color, value => {
-      if (mode === 'draw') {
-        drawColor = value;
-        for (const stroke of strokes) stroke.color = value;
-        paintPad();
-      } else {
-        styles[mode].color = value;
-      }
-      refresh();
-    });
+    const span = choice(dialog.querySelector('.sig-colors'), 'signature-ink', color, '', color, setInk);
     span.style.backgroundColor = color;
   }
+  picker.oninput = () => setInk(picker.value);
+  hex.onfocus = () => hex.select();
+  hex.oninput = () => {
+    const value = hex.value.replace(/^#/, '');
+    if (/^[0-9a-f]{6}$/i.test(value)) setInk('#' + value.toLowerCase());
+  };
+  hex.onblur = () => { hex.value = picker.value.toUpperCase(); };
 
   function refresh() {
     const textStyle = styles[mode];
@@ -85,7 +110,12 @@ export function setupSigning(onPlace) {
       dialog.querySelector(`[name="signature-font"][value="${textStyle.font}"]`).checked = true;
     }
     const ink = textStyle?.color || drawColor;
-    dialog.querySelector(`[name="signature-ink"][value="${ink}"]`).checked = true;
+    for (const preset of dialog.querySelectorAll('[name="signature-ink"]')) {
+      preset.checked = preset.value === ink;
+    }
+    picker.value = ink;
+    hex.value = ink.toUpperCase();
+    hex.style.setProperty('--ink', ink);
   }
 
   function switchMode(next) {
@@ -105,8 +135,7 @@ export function setupSigning(onPlace) {
     el('sig-import-title').hidden = mode === 'stamp';
     el('sig-typing').hidden = !textStyle;
     el('sig-colors').hidden = importing;
-    el('sig-fonts').hidden = mode === 'date';
-    el('sig-preview-section').hidden = mode === 'date';
+    el('sig-fonts').hidden = mode !== 'type';
     el('sig-entry-label').textContent = mode === 'date' ? 'Date' : 'Enter your name';
     el('sig-error').textContent = '';
     if (textStyle) {
@@ -223,8 +252,7 @@ export function setupSigning(onPlace) {
       if (!file) return;
       const version = ++fileVersion;
       const url = URL.createObjectURL(file);
-      photo = null;
-      el('sig-photo').hidden = true;
+      resetImport();
       refresh();
       try {
         const img = new Image();
@@ -235,11 +263,23 @@ export function setupSigning(onPlace) {
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
         canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        photo = {dataUrl: canvas.toDataURL(), aspect: canvas.width / canvas.height};
-        el('sig-photo').src = photo.dataUrl;
-        el('sig-photo').hidden = false;
-        el('sig-error').textContent = '';
+        const ctx = canvas.getContext('2d', {willReadFrequently: true});
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const original = canvas.toDataURL('image/png');
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const cleaned = removePaper(pixels);
+        if (cleaned) ctx.putImageData(pixels, 0, 0);
+        const transparent = cleaned ? canvas.toDataURL('image/png') : original;
+        const aspect = canvas.width / canvas.height;
+        el('sig-background').hidden = !cleaned;
+        removeBackground.checked = cleaned;
+        removeBackground.onchange = () => {
+          const dataUrl = removeBackground.checked ? transparent : original;
+          photo = {dataUrl, aspect};
+          photoPreview.src = dataUrl;
+        };
+        removeBackground.onchange();
+        photoPreview.hidden = false;
       } catch {
         if (version === fileVersion) el('sig-error').textContent = 'Could not open this image. Try a PNG or JPEG.';
       } finally {
@@ -254,7 +294,7 @@ export function setupSigning(onPlace) {
     if (event.target.dataset.mode) switchMode(event.target.dataset.mode);
   };
   el('sig-back').onclick = () => dialog.close();
-  dialog.onclose = () => { fileVersion++; pointer = null; };
+  dialog.onclose = () => { fileVersion++; pointer = null; resetImport(); };
   done.onclick = async () => {
     const error = el('sig-font-error');
     error.hidden = true;
@@ -298,8 +338,7 @@ export function setupSigning(onPlace) {
       editingId = item?.id || null;
       const saved = item?.signMark;
       const next = saved?.mode || (tool === 'sign' ? 'draw' : tool);
-      photo = null;
-      el('sig-photo').hidden = true;
+      resetImport();
       if (saved?.style) styles[next] = {...saved.style};
       if (saved?.mode === 'draw') {
         strokes = structuredClone(saved.strokes);
@@ -309,8 +348,8 @@ export function setupSigning(onPlace) {
       }
       if (saved && (next === 'import' || next === 'stamp')) {
         photo = {dataUrl: item.dataUrl, aspect: saved.aspect};
-        el('sig-photo').src = photo.dataUrl;
-        el('sig-photo').hidden = false;
+        photoPreview.src = photo.dataUrl;
+        photoPreview.hidden = false;
       }
       if (next === 'date' && !styles.date.text) styles.date.text = new Date().toLocaleDateString('en-GB');
       switchMode(next);
