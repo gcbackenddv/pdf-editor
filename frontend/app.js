@@ -1,7 +1,10 @@
 import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
-import { setupStudio } from "/studio.js?v=4";
-import { setupImages } from "/images.js?v=2";
-import { setupSigning } from "/signing.js?v=6";
+import { setupStudio, listStyles, listChoices, backgrounds } from "/studio.js?v=8";
+import { reorderedPages, setupPageDrag } from "/page-order.js?v=1";
+import { textBoxPosition, textDragScroll } from "/text-drag.js?v=1";
+import { setupImageCrop } from "/image-crop.js?v=2";
+import { setupImages } from "/images.js?v=7";
+import { setupSigning } from "/signing.js?v=8";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -161,25 +164,45 @@ const highlightDefaults = { color: "#ffeb36", opacity: 0.45 };
 const drawDefaults = { color: "#000000", fillColor: null, strokeWidth: 4, opacity: 1 };
 const shapeWidth = document.querySelector("#shape-width");
 const shapeOpacity = document.querySelector("#shape-opacity");
-const palettes = shapeOptions.querySelectorAll(".shape-colors");
+const palettes = shapeOptions.querySelectorAll(".paint-colors");
+const paintTitle = document.getElementById("paint-title");
+const paintIcon = document.getElementById("paint-icon");
+const paintSample = document.getElementById("paint-sample");
 const swatches = [
-  ["Black", "#000000"], ["White", "#ffffff"], ["Gray", "#bfbfbf"],
-  ["Red", "#ff0000"], ["Lime", "#a5cf36"], ["Yellow", "#ffeb36"],
-  ["Blue", "#2196f3"], ["Purple", "#7b1fa2"], ["Magenta", "#df39ee"],
+  ["Black", "#000000"], ["Gray", "#bfbfbf"], ["White", "#ffffff"],
+  ["Red", "#ff0000"], ["Orange", "#ff942e"], ["Yellow", "#ffeb36"],
+  ["Lime", "#a5cf36"], ["Teal", "#12b59a"], ["Blue", "#2196f3"],
+  ["Indigo", "#5359e8"], ["Purple", "#7b1fa2"], ["Magenta", "#df39ee"],
 ];
 
 for (const palette of palettes) {
-  const noneLabel = palette.dataset.property === "fillColor" ? "No fill" : "No stroke";
-  const colors = [[noneLabel, ""], ...swatches];
-  for (const [name, color] of colors) {
+  const grid = palette.querySelector(".shape-colors");
+  for (const [name, color] of swatches) {
     const button = document.createElement("button");
     button.type = "button";
     button.title = name;
     button.setAttribute("aria-label", name);
     button.dataset.color = color;
-    if (color) button.style.backgroundColor = color;
-    palette.insertBefore(button, palette.lastElementChild);
+    button.style.backgroundColor = color;
+    const [r, g, b] = rgbFromHex(color);
+    button.style.color = (r * 299 + g * 587 + b * 114) > 150000 ? "#20242d" : "white";
+    grid.append(button);
   }
+}
+
+function updatePaintPreview(style) {
+  for (const slider of [shapeWidth, shapeOpacity]) {
+    const progress = (slider.valueAsNumber - Number(slider.min)) / (slider.max - slider.min);
+    slider.style.setProperty("--progress", (100 * progress) + "%");
+    const value = slider.value + (slider === shapeWidth ? " pt" : "%");
+    slider.nextElementSibling.value = value;
+    slider.setAttribute("aria-valuetext", value);
+  }
+  if (!shapeOptions.classList.contains("draw-options")) return;
+  paintSample.style.stroke = style.color || "none";
+  paintSample.style.fill = style.fillColor || "none";
+  paintSample.style.strokeWidth = shapeWidth.value;
+  paintSample.style.opacity = shapeOpacity.valueAsNumber / 100;
 }
 
 function isPlacedText(item) {
@@ -188,6 +211,10 @@ function isPlacedText(item) {
 
 function isTextHighlight(item) {
   return item?.kind === "markup" && item.markupKind === "highlight";
+}
+
+function isDragLocked(item) {
+  return isTextHighlight(item) || (item?.kind === "image" && item.positionLocked);
 }
 
 function hasCornerControls(item) {
@@ -205,24 +232,33 @@ function activePaintStyle() {
   return selectedPaintItem() || (state.tool === "draw" ? drawDefaults : shapeDefaults);
 }
 
+function syncToolHeading(icon, title, tool) {
+  if (icon.dataset.toolName === tool) return;
+  const button = toolsBar.querySelector(`[data-tool="${tool}"]`);
+  icon.replaceChildren(button.querySelector("svg").cloneNode(true));
+  icon.dataset.toolName = tool;
+  title.textContent = button.querySelector(".dock-label").textContent;
+}
+
 function syncShapeOptions() {
   images.sync();
   syncCoverTools();
   const style = activePaintStyle();
   if (editingShapeId !== style.id) editingShapeId = null;
   const editing = editingShapeId !== null;
-  document.querySelector("#shape-type-label").textContent = editing ? "Edit shape" : "Shape Type";
+  document.querySelector("#shape-type-label").textContent = editing ? "Edit shape" : "Shape type";
   const shape = style.shape || state.tool;
   const drawing = state.tool === "draw" || (style.kind === "draw" && !style.isHighlight);
   const highlighting = state.tool === "highlight" || style.markupKind === "highlight";
   const visible = state.pdfDoc && (highlighting || drawing || shapeTypes.has(shape));
   shapeOptions.classList.toggle("hidden", !visible);
   if (!visible) return;
+  const tool = highlighting ? "highlight" : drawing ? "draw" : "shapes";
+  syncToolHeading(paintIcon, paintTitle, tool);
   shapeOptions.classList.toggle("draw-options", drawing);
-  shapeOptions.classList.toggle("highlight-options", highlighting);
   shapeWidth.parentElement.classList.toggle("hidden", highlighting);
   shapePicker.parentElement.classList.toggle("hidden", drawing || highlighting);
-  document.querySelector("#stroke-color-label").textContent = drawing || highlighting ? "Color" : "Stroke Color";
+  document.querySelector("#stroke-color-label").textContent = highlighting ? "Highlight color" : "Stroke color";
   if (!drawing && !highlighting) shapePicker.querySelector(`input[value="${shape}"]`).checked = true;
   for (const palette of palettes) {
     const property = palette.dataset.property;
@@ -235,13 +271,13 @@ function syncShapeOptions() {
     none.classList.toggle("hidden", strokePalette && (highlighting || drawing || ["line", "arrow"].includes(shape)));
     none.disabled = strokePalette ? !style.fillColor : !style.color;
     const custom = palette.querySelector(".custom-color");
-    custom.setAttribute("aria-pressed", String(!!color && !swatches.some(([, value]) => value === color)));
-    palette.parentElement.classList.toggle("hidden", property === "fillColor" && (highlighting || ["arrow", "line"].includes(shape)));
+    custom.textContent = color ? color.toUpperCase() : "None";
+    palette.classList.toggle("hidden", property === "fillColor" && (highlighting || ["arrow", "line"].includes(shape)));
   }
   shapeWidth.disabled = !style.color;
   if (!highlighting) shapeWidth.value = style.strokeWidth;
   shapeOpacity.value = Math.round((style.opacity ?? 1) * 100);
-  for (const slider of [shapeWidth, shapeOpacity]) slider.nextElementSibling.value = slider.value;
+  updatePaintPreview(style);
 }
 
 function changePaint(property, value) {
@@ -382,23 +418,24 @@ shapeOptions.addEventListener("click", event => {
   const custom = event.target.closest(".custom-color");
   if (custom) openShapeColor(custom.parentElement.dataset.property);
   const button = event.target.closest("button[data-color]");
-  if (button) changePaint(button.parentElement.dataset.property, button.dataset.color || null);
+  if (button) changePaint(button.closest(".paint-colors").dataset.property, button.dataset.color || null);
 });
 shapeOptions.addEventListener("input", ({ target }) => {
-  if (target.type === "range") target.nextElementSibling.value = target.value;
+  if (target.type === "range") updatePaintPreview(activePaintStyle());
 });
 shapeOptions.addEventListener("change", ({ target }) => {
   if (target === shapeWidth) changePaint("strokeWidth", Number(target.value));
   else if (target === shapeOpacity) changePaint("opacity", Number(target.value) / 100);
 });
-document.querySelector("#shape-done").addEventListener("click", () => {
-  const tool = shapeOptions.classList.contains("highlight-options") ? "highlight"
-    : shapeOptions.classList.contains("draw-options") ? "draw" : "shapes";
+function finishInspector(tool) {
   state.selectedId = null;
   setActiveTool("select");
   syncHistoryButtons();
-  document.querySelector(`[data-tool="${tool}"]`).focus();
-});
+  toolsBar.querySelector(`[data-tool="${tool}"]`).focus({ preventScroll: true });
+}
+document.querySelector("#shape-done").addEventListener("click", () => finishInspector(paintIcon.dataset.toolName));
+document.querySelector("#cover-done").addEventListener("click", () => finishInspector(document.querySelector("#cover-icon").dataset.toolName));
+document.querySelector("#cover-color").addEventListener("click", () => openShapeColor("fillColor"));
 
 function showAnnotToolbar() { syncShapeOptions(); }
 function hideAnnotToolbar() { syncShapeOptions(); }
@@ -518,7 +555,6 @@ function setActiveTool(tool) {
   setCropSelection(null);
   state.tool = tool;
   document.getElementById("crop-controls").classList.toggle("hidden", tool !== "crop");
-  document.getElementById("whiteout-help").classList.toggle("hidden", tool !== "whiteout");
   if (!compactLayout.matches) studio.show(tool === "editText" || tool === "text");
   state.hoveredLineKey = null;
   document.querySelectorAll(".dock-btn").forEach((b) => {
@@ -553,11 +589,16 @@ function updateLayerInteractivity(root = pagesContainer) {
 
 const compactLayout = matchMedia("(max-width: 900px)");
 const workspace = document.querySelector(".workspace");
+let copiedTextBox = null;
 const studio = setupStudio({
   compact: compactLayout,
   addText: () => toolsBar.querySelector('[data-tool="text"]').click(),
   apply: () => editDoneBtn.click(),
   remove: () => editDeleteBtn.click(),
+  copy: () => activeEditorSession?.copyBox(),
+  duplicate: () => activeEditorSession?.duplicateBox(),
+  hasCopy: () => !!copiedTextBox,
+  paste: () => pasteTextBox(),
 });
 const ribbon = document.getElementById("ribbon");
 const zoomControls = document.getElementById("zoom-controls");
@@ -624,7 +665,9 @@ document.getElementById("rotate-page-btn").onclick = () => {
 
 function syncLayout() {
   closeMobileSidebar();
+  updateSearchControls();
   if (compactLayout.matches) {
+    workspace.before(searchBar);
     for (const {panel, home} of toolPanels) home.after(panel);
     document.getElementById("styles-toggle").before(exportBtn);
     sidebarEl.querySelector(".page-actions").append(printBtn);
@@ -633,13 +676,13 @@ function syncLayout() {
     workspace.after(pagePillBar);
     pagePillBar.append(zoomControls);
   } else {
+    document.getElementById("inspector").prepend(searchBar);
     document.getElementById("panel-actions").append(cropPanel, ...toolPanels.map(t => t.panel));
     document.getElementById("download-panel").append(exportBtn);
     document.getElementById("main-header").append(printBtn);
     ribbon.append(sidebarToggleBtn, toolsBar);
     canvasArea.append(pagePillBar, zoomControls);
     studio.show(["editText", "text"].includes(state.tool) || !!document.querySelector(".inline-editor-wrap"));
-    document.getElementById("type-extra").append(textFormatDock);
   }
 }
 
@@ -743,7 +786,11 @@ function currentPageIndex() {
     return pages.length - 1;
   }
   // Look just inside the viewport so the gap between pages is skipped.
-  const top = viewportEl.getBoundingClientRect().top + 24;
+  return pageIndexAtY(viewportEl.getBoundingClientRect().top + 24);
+}
+
+function pageIndexAtY(top) {
+  const pages = pagesContainer.children;
   let low = 0, high = pages.length - 1;
   while (low < high) {
     const mid = Math.floor((low + high) / 2);
@@ -808,10 +855,13 @@ backBtn?.addEventListener("click", () => {
   ++openRequest;
   clearPages();
   closeMobileSidebar();
-  searchBar.classList.add("hidden");
+  setSearchVisible(false);
   state.pdfDoc.destroy();
   state.pages = [];
   images.reset();
+  signing.reset();
+  copiedTextBox = null;
+  studio.sync();
   state.items = [];
   state.pdfDoc = null;
   releasePrintFrame?.();
@@ -855,7 +905,9 @@ viewportEl.addEventListener("lostpointercapture", e => {
   viewportEl.classList.remove("dragging-page");
 });
 
+const showImageCrop = setupImageCrop(document.querySelector("#image-crop"));
 const images = setupImages({
+  showImageCrop,
   state, getSelectedItem, setActiveTool, placeCenteredImage, pushHistory,
   syncHistoryButtons, deleteSelectedItem, showToast, uid, openCopyDialog,
   currentPage: () => Number(pagesContainer.children[currentPageIndex()]?.dataset.page),
@@ -863,7 +915,7 @@ const images = setupImages({
 });
 
 function signMarkSettings(mark) {
-  return {...mark.settings, name: mark.name, aspect: mark.aspect, widthPt: mark.widthPt};
+  return {...mark.settings, name: mark.name, widthPt: mark.widthPt};
 }
 
 function placeCenteredImage(image) {
@@ -893,7 +945,8 @@ function placeCenteredImage(image) {
   const x = Math.max(left, Math.min(right - width, centerX - width / 2));
   const y = Math.max(top, Math.min(bottom - height, centerY - height / 2));
   const item = {
-    id: uid(), kind: "image", pageIndex: Number(page.dataset.page), dataUrl: image.dataUrl, source: image.source,
+    id: uid(), kind: "image", pageIndex: Number(page.dataset.page), source: image.source,
+    crop: image.crop, backgroundSource: image.backgroundSource, ...image.adjustments,
     width: width / rect.width, height: height / rect.height,
     x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height,
   };
@@ -912,7 +965,7 @@ const signing = setupSigning((mark, editingId) => {
     pushHistory();
     const previous = item.signMark;
     const widthScale = mark.widthPt && previous.widthPt ? mark.widthPt / previous.widthPt : 1;
-    const heightScale = widthScale * previous.aspect / mark.aspect;
+    const heightScale = widthScale * images.aspect(item) / mark.aspect;
     const sideways = (item.rotation || 0) % 180 !== 0;
     const width = item.width * (sideways ? heightScale : widthScale);
     const height = item.height * (sideways ? widthScale : heightScale);
@@ -921,14 +974,17 @@ const signing = setupSigning((mark, editingId) => {
     item.height = height * scale;
     item.x = Math.min(item.x, 1 - item.width);
     item.y = Math.min(item.y, 1 - item.height);
-    item.dataUrl = mark.dataUrl;
+    item.source = mark.source;
+    item.backgroundSource = mark.backgroundSource;
+    item.crop = mark.crop;
+    Object.assign(item, mark.adjustments);
     item.signMark = signMarkSettings(mark);
-    delete item._img;
+    syncHistoryButtons();
     redrawAllOverlays();
     return;
   }
   placeCenteredImage(mark);
-});
+}, showImageCrop, images);
 
 function startSigning() {
   state.selectedId = null;
@@ -939,11 +995,14 @@ function startSigning() {
 }
 
 function endSigning() {
-  setActiveTool("select");
+  if (getSelectedItem()?.kind === "image") images.finish();
+  else setActiveTool("select");
 }
 
 document.getElementById("styles-toggle").addEventListener("click", () => {
   if (appShell.classList.contains("signing")) endSigning();
+  // Dismiss the tap-to-edit hint when the user opens the mobile style drawer.
+  if (compactLayout.matches && state.tool === "editText" && !activeEditorSession) toastEl.classList.add("hidden");
 }, { capture: true });
 
 signDock.addEventListener("click", event => {
@@ -1035,6 +1094,9 @@ async function loadPdfFile(file, requestId) {
   closeMobileSidebar();
   state.pdfDoc?.destroy();
   images.reset();
+  signing.reset();
+  copiedTextBox = null;
+  studio.sync();
   state.pdfDoc = doc;
   state.pages = pages;
   state.file = file;
@@ -1042,7 +1104,7 @@ async function loadPdfFile(file, requestId) {
   state.fitPage = false;
   state.initialFit = true;
   pageJumpInput.value = "1";
-  searchBar.classList.add("hidden");
+  setSearchVisible(false);
   searchInput.value = "";
   searchCount.textContent = "0 matches";
   fileNameEl.textContent = file.name;
@@ -1087,7 +1149,7 @@ function refreshPageList(focusIndex) {
   renderPages();
   if (focusIndex != null) jumpToPageNumber(focusIndex + 1);
   renderThumbnails(focusIndex);
-  if (searchInput.value) runSearch(searchInput.value, false);
+  if (searchInput.value && !searchBar.classList.contains("hidden")) runSearch(searchInput.value, false);
 }
 
 addPageBtn.addEventListener("click", () => {
@@ -1159,7 +1221,19 @@ async function rotatePage(origIdx) {
   await renderThumbnails();
 }
 
+function movePage(source, target) {
+  const next = reorderedPages(state.pageOrder, source, target);
+  if (next === state.pageOrder) return;
+  activeEditorSession?.commit();
+  pushHistory();
+  state.pageOrder = next;
+  refreshPageList(visiblePages().indexOf(source));
+}
+
+const cancelPageDrag = setupPageDrag(thumbnailsList, movePage);
+
 async function renderThumbnails(focusIndex) {
+  cancelPageDrag();
   thumbnailsList.innerHTML = "";
   const pages = visiblePages();
   removePageBtn.disabled = pages.length <= 1;
@@ -1175,6 +1249,8 @@ async function renderThumbnails(focusIndex) {
 
     const card = document.createElement("div");
     card.className = "thumb-card";
+    card.dataset.page = String(origIdx);
+    if (pages.length > 1) card.title = "Drag to reorder pages";
 
     const canvas = document.createElement("canvas");
     const crop = state.crops[origIdx];
@@ -1216,15 +1292,8 @@ async function renderThumbnails(focusIndex) {
     downBtn.textContent = "↓";
     downBtn.title = "Move Down";
     downBtn.disabled = pos === pages.length - 1;
-    const movePage = (to) => {
-      pushHistory();
-      const a = state.pageOrder.indexOf(origIdx);
-      const b = state.pageOrder.indexOf(pages[to]);
-      [state.pageOrder[a], state.pageOrder[b]] = [state.pageOrder[b], state.pageOrder[a]];
-      refreshPageList(to);
-    };
-    upBtn.onclick = () => movePage(pos - 1);
-    downBtn.onclick = () => movePage(pos + 1);
+    upBtn.onclick = () => movePage(origIdx, pages[pos - 1]);
+    downBtn.onclick = () => movePage(origIdx, pages[pos + 1]);
 
     const delBtn = document.createElement("button");
     delBtn.className = "del-page";
@@ -1480,15 +1549,7 @@ textSelectionMenu.addEventListener("click", (e) => {
   if (!btn || !pendingSelectionData) return;
   const action = btn.dataset.action;
 
-  if (action === "copy") {
-    navigator.clipboard?.writeText(pendingSelectionData.text);
-    showToast("Copied selected text");
-    window.getSelection()?.removeAllRanges();
-    hideTextSelectionMenu();
-    return;
-  }
-
-  if (action === "edit") {
+  if (action === "edit" || action === "copy") {
     const selData = pendingSelectionData;
     const first = selData.rects[0];
     const wrapper = document.querySelector(`.page-wrapper[data-page="${selData.pageIndex}"]`);
@@ -1509,6 +1570,15 @@ textSelectionMenu.addEventListener("click", (e) => {
     const estFontSize = source?.font_size || Math.max(10, Math.round((first.height * 600) * 0.72));
     const style = { ...source, needs_review: lines.some(l => l.needs_review), lineHeight: lines[0]?.line_height, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX, height: maxY - minY,
       runs: runs.length ? runs : [{ ...source, text: selData.text }] };
+
+    if (action === "copy") {
+      const base = { fontFamily: "sans", fontSize: estFontSize, color: "#111827" };
+      const formatted = style.runs.map(run => editorRun(run, base));
+      copyTextBox({ ...formatted[0], runs: formatted, text: selData.text, alignment: "left",
+        lineHeight: style.lineHeight, width: style.width, height: style.height,
+        pageIndex: selData.pageIndex, x: minX, y: minY });
+      return;
+    }
 
     spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, style, (val, fmt) => {
       pushHistory();
@@ -1721,7 +1791,24 @@ function extractRunsFromEditor(editor, baseFmt) {
   return merged;
 }
 
-const LIST_PREFIX_RE = /^(?:[•◦▪✓]\s+|\d+\.\s+|[a-z]+\.\s+|[A-Z]+\.\s+|[ivxlcdm]+\.\s+)/;
+const LIST_PREFIX_RE = /^(?:[•◦▪✓]|(?:\d+|[a-zA-Z]|[ivxlcdm]+)\.)[^\S\n]+/;
+
+function detectListStyle(text) {
+  const prefix = text.match(LIST_PREFIX_RE)?.[0].trim();
+  if (!prefix) return "none";
+  for (const [key, style] of Object.entries(listStyles)) {
+    if (style.bullet === prefix) return key;
+  }
+  if (/^\d/.test(prefix)) return "decimal";
+  if (/^[ivxlcdm]+\./.test(prefix)) return "lower-roman";
+  return /^[A-Z]/.test(prefix) ? "upper-alpha" : "lower-alpha";
+}
+
+function listPrefix(style, index) {
+  if (style === "none") return "";
+  const bullet = listStyles[style].bullet;
+  return bullet ? bullet + " " : formatNumberPrefix(style, index);
+}
 
 function formatNumberPrefix(style, index) {
   const n = index + 1;
@@ -1842,6 +1929,105 @@ function selectedPdfRuns(lines, text) {
   return selected;
 }
 
+function textRunSpan(run, addedText, clipboard = false) {
+  const sp = document.createElement("span");
+  sp.textContent = run.text;
+  sp.dataset.sourceFont = run.sourceFont || "";
+  sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont, addedText);
+  sp.dataset.ptSize = String(run.fontSize);
+  sp.dataset.fontFamily = run.fontFamily || "sans";
+  sp.style.color = textPaint(run.color, run.alpha);
+  if (run.bgColor) sp.style.backgroundColor = run.bgColor;
+  sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
+  sp.style.fontStyle = run.italic ? "italic" : "normal";
+  sp.style.textDecoration = run.strike ? "line-through" : run.underline ? "underline" : "none";
+  sp.style.fontSize = clipboard ? `${run.fontSize}pt` : `${run.fontSize * 1.35 * state.zoom}px`;
+  return sp;
+}
+
+async function copyTextBox(box) {
+  const token = `pdf-text-${uid()}`;
+  copiedTextBox = { box, token, page: pageViewport(box.pageIndex, 1) };
+  studio.sync();
+  try {
+    if (navigator.clipboard?.write && window.ClipboardItem) {
+      const div = document.createElement("div");
+      div.dataset.pdfText = token;
+      div.dir = "auto";
+      div.style.whiteSpace = "pre-wrap";
+      div.style.textAlign = box.alignment;
+      div.style.lineHeight = String(box.lineHeight || 1.25);
+      if (box.bgColor) div.style.backgroundColor = box.bgColor;
+      div.append(...box.runs.map(run => textRunSpan(run, true, true)));
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/plain": new Blob([box.text], { type: "text/plain" }),
+        "text/html": new Blob([div.outerHTML], { type: "text/html" }),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(box.text);
+    }
+    showToast("Copied text box. Use Paste text box to keep formatting.");
+  } catch {
+    showToast("Copied in this PDF only. Use Paste text box.");
+  }
+}
+
+function matchesTextCopy(data) {
+  if (!copiedTextBox || !data || data.files.length) return false;
+  const html = data.getData("text/html");
+  return html ? html.includes(copiedTextBox.token) :
+    data.getData("text/plain").replace(/\r\n/g, "\n") === copiedTextBox.box.text;
+}
+
+function addTextBox(box) {
+  pushHistory();
+  const item = { ...box, id: uid(), kind: "text", opacity: 1 };
+  state.items.push(item);
+  state.selectedId = item.id;
+  syncHistoryButtons();
+}
+
+function placeTextCopy(source, pageIndex, from = pageViewport(source.pageIndex, 1)) {
+  const bounds = state.crops[pageIndex] || { x: 0, y: 0, width: 1, height: 1 };
+  const page = pageViewport(pageIndex, 1);
+  const width = Math.min(bounds.width, source.width * from.width / page.width);
+  const height = Math.min(bounds.height, source.height * from.height / page.height);
+  const x = Math.max(bounds.x, Math.min(source.x, bounds.x + bounds.width - width));
+  const lastY = bounds.y + bounds.height - height;
+  const step = height + 8 / page.height;
+  const anchor = Math.max(bounds.y, Math.min(source.y, lastY));
+  // Search below, then above, including when the source is near the page bottom.
+  const occupied = state.items.filter(it => isPlacedText(it) && it.pageIndex === pageIndex && Math.abs(it.x - x) < .001);
+  const taken = y => occupied.some(it => Math.abs(it.y - y) < .001);
+  let y = source.pageIndex === pageIndex ? anchor + step : anchor;
+  while (y <= lastY && taken(y)) y += step;
+  if (y > lastY) {
+    y = anchor - step;
+    while (y >= bounds.y && taken(y)) y -= step;
+    if (y < bounds.y) y = anchor - bounds.y > lastY - anchor ? bounds.y : lastY;
+  }
+  const fontPage = source.fontPage ?? sourceIndex(source.pageIndex);
+  addTextBox({ ...structuredClone(source), pageIndex, x, y, width, height,
+    fontPage: fontPage < state.pdfDoc.numPages && source.runs.some(run => run.sourceFont) ? fontPage : undefined });
+  studio.show(false);
+  setActiveTool("select");
+}
+
+function pasteTextBox() {
+  const pageIndex = activeEditorSession?.pageIdx ?? visiblePages()[currentPageIndex()];
+  if (!copiedTextBox || pageIndex == null) return;
+  activeEditorSession?.commit();
+  placeTextCopy(copiedTextBox.box, pageIndex, copiedTextBox.page);
+}
+
+document.addEventListener("paste", event => {
+  if (event.defaultPrevented || !state.pdfDoc || activeEditorSession ||
+      event.target.closest("input, textarea, select, [contenteditable], dialog") ||
+      document.querySelector("dialog[open]") || !matchesTextCopy(event.clipboardData)) return;
+  event.preventDefault();
+  pasteTextBox();
+});
+
 let activeEditorSession = null;
 
 // Direct On-Page Rich Text Editor with Bottom Keyboard-Docked Formatting Bar (matches reference UI)
@@ -1872,6 +2058,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     color: firstRun?.color || styleOpts.color || "#111827",
     alpha: firstRun?.alpha ?? styleOpts.alpha ?? 255,
     bgColor: styleOpts.bgColor || null,
+    listStyle: detectListStyle(initialText || ""),
   };
   const initialRuns = styleOpts.runs?.length
     ? styleOpts.runs.map(r => editorRun(r, fmt))
@@ -1893,6 +2080,19 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editor.spellcheck = false;
   editor.addEventListener("paste", (event) => {
     event.preventDefault();
+    if (matchesTextCopy(event.clipboardData)) {
+      // Rebuild from trusted runs, never insert HTML supplied by another app.
+      const box = copiedTextBox.box;
+      const content = document.createElement("div");
+      for (const run of box.runs) {
+        const span = textRunSpan(run, true);
+        if (box.bgColor && !run.bgColor) span.style.backgroundColor = box.bgColor;
+        content.append(span);
+      }
+      if (!editor.textContent && box.alignment !== fmt.alignment) alignText(box.alignment);
+      document.execCommand("insertHTML", false, content.innerHTML);
+      return;
+    }
     const text = event.clipboardData?.getData("text/plain");
     if (text) document.execCommand("insertText", false, text);
   });
@@ -1921,24 +2121,8 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     isLightText ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.94)";
   editor.style.background = fmt.bgColor || defaultEditorBg;
 
-  const renderRunsToEditor = (runsList) => {
-    editor.innerHTML = "";
-    for (const run of runsList) {
-      const sp = document.createElement("span");
-      sp.textContent = run.text;
-      sp.dataset.sourceFont = run.sourceFont || "";
-      sp.style.fontFamily = fontFamilyCss(run.fontFamily, run.sourceFont, styleOpts.addedText);
-      sp.dataset.ptSize = String(run.fontSize);
-      sp.dataset.fontFamily = run.fontFamily || fmt.fontFamily;
-      sp.style.color = textPaint(run.color, run.alpha);
-      if (run.bgColor) sp.style.backgroundColor = run.bgColor;
-      sp.style.fontWeight = String(run.fontWeight || (run.bold ? 700 : 400));
-      sp.style.fontStyle = run.italic ? "italic" : "normal";
-      sp.style.textDecoration = run.strike ? "line-through" : run.underline ? "underline" : "none";
-      const runPx = run.fontSize * 1.35 * state.zoom;
-      sp.style.fontSize = `${runPx}px`;
-      editor.appendChild(sp);
-    }
+  const renderRunsToEditor = runs => {
+    editor.replaceChildren(...runs.map(run => textRunSpan(run, styleOpts.addedText)));
   };
   // A blank span can intercept the first keystroke with stale styling.
   if (initialText || styleOpts.runs?.length) renderRunsToEditor(initialRuns);
@@ -1980,6 +2164,9 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
       fmtUnderlineBtn.classList.toggle("active", fmt.underline);
       fmt.sourceFont = element.closest("[data-source-font]")?.dataset.sourceFont || "";
       fmt.color = rgbCssToHex(computed.color);
+      let background = element;
+      while (background !== editor && !background.style.backgroundColor) background = background.parentElement;
+      fmt.selectionBg = background === editor ? fmt.bgColor : bgCssToHex(background.style.backgroundColor);
       studio.sync();
     }
   };
@@ -2033,6 +2220,60 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     editor.style.minWidth = "0";
     editor.style.width = "100%";
     editor.style.textAlign = alignment;
+  };
+
+  const applyBackground = color => {
+    const partial = savedRange && !savedRange.collapsed && savedRange.toString() !== editor.textContent;
+    fmt.selectionBg = color;
+    if (partial) {
+      // Keep the rest of the box unpainted when only a word was selected.
+      if (fmt.bgColor) {
+        editor.style.background = defaultEditorBg;
+        fmt.bgColor = null;
+      }
+      applyStyleToSelection("backgroundColor", color || "transparent");
+    } else {
+      fmt.bgColor = color;
+      editor.style.background = color || defaultEditorBg;
+      for (const span of editor.querySelectorAll("span, font")) span.style.backgroundColor = color || "";
+    }
+    if (activeTab === "bg") fmtColorInput.value = color || backgrounds[0];
+    renderFormatSubrow();
+  };
+
+  const applyList = style => {
+    // Strip the old markers even when their text crosses a formatting boundary.
+    const lines = [[]];
+    for (const run of extractRunsFromEditor(editor, fmt)) {
+      run.text.split("\n").forEach((text, index) => {
+        if (index) lines.push([]);
+        if (text) lines.at(-1).push({ ...run, text });
+      });
+    }
+    const runs = [];
+    lines.forEach((line, index) => {
+      const first = line[0] || fmt;
+      if (index) runs.push({ ...first, text: "\n" });
+      const text = line.map(run => run.text).join("");
+      // PDFs often use a spaced dash as the list marker.
+      const marker = text.match(LIST_PREFIX_RE) || text.match(/^[-–—][^\S\n]+/);
+      let skip = marker?.[0].length || 0;
+      const prefix = listPrefix(style, index);
+      if (prefix) runs.push({ ...first, text: prefix });
+      for (const run of line) {
+        const content = run.text.slice(skip);
+        skip = Math.max(0, skip - run.text.length);
+        if (content) runs.push({ ...run, text: content });
+      }
+    });
+    fmt.listStyle = style;
+    renderRunsToEditor(runs);
+    editor.focus();
+    const selection = window.getSelection();
+    selection.selectAllChildren(editor);
+    selection.collapseToEnd();
+    saveSelection();
+    renderFormatSubrow();
   };
 
   const renderFormatSubrow = () => {
@@ -2117,109 +2358,37 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
         formatSubrow.appendChild(sw);
       });
     } else if (activeTab === "bg") {
-      const clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "sub-pill";
-      clearBtn.textContent = "None";
-      clearBtn.classList.toggle("active", !fmt.bgColor);
-      clearBtn.addEventListener("pointerdown", (e) => e.preventDefault());
-      clearBtn.addEventListener("click", () => {
-        fmt.bgColor = null;
-        applyStyleToSelection("backgroundColor", "transparent");
-        editor.style.background = defaultEditorBg;
-        renderFormatSubrow();
-      });
-      formatSubrow.appendChild(clearBtn);
-
-      ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa", "#e5e7eb", "#111827", "#ffffff"].forEach((col) => {
-        const sw = document.createElement("button");
-        sw.type = "button";
-        sw.className = "sub-swatch";
-        sw.style.background = col;
-        sw.classList.toggle("active", !!fmt.bgColor && fmt.bgColor.toLowerCase() === col.toLowerCase());
-        sw.addEventListener("pointerdown", (e) => e.preventDefault());
-        sw.addEventListener("click", () => {
-          fmt.bgColor = col;
-          fmtColorInput.value = col;
-          applyStyleToSelection("backgroundColor", col);
-          renderFormatSubrow();
-        });
-        formatSubrow.appendChild(sw);
-      });
+      const bg = fmt.selectionBg !== undefined ? fmt.selectionBg : fmt.bgColor;
+      for (const color of [null, ...backgrounds]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = color ? "sub-swatch" : "sub-pill";
+        if (color) btn.style.background = color;
+        else btn.textContent = "None";
+        btn.title = color || "No background";
+        btn.classList.toggle("active", bg === color);
+        btn.onpointerdown = e => e.preventDefault();
+        btn.onclick = () => applyBackground(color);
+        formatSubrow.appendChild(btn);
+      }
     } else if (activeTab === "bullets" || activeTab === "numbers") {
-      const applyList = (mode, styleVal) => {
-        const curRuns = extractRunsFromEditor(editor, fmt);
-        // Split runs into lines preserving per-run formatting
-        const lines = [[]];
-        for (const r of curRuns) {
-          const parts = (r.text || "").split("\n");
-          parts.forEach((part, idx) => {
-            if (idx > 0) lines.push([]);
-            if (part) lines[lines.length - 1].push({ ...r, text: part });
-          });
-        }
-        const newRuns = [];
-        lines.forEach((lineRuns, lineIdx) => {
-          if (lineIdx > 0) newRuns.push({ ...(lineRuns[0] || fmt), text: "\n" });
-          const lineStr = lineRuns.map((lr) => lr.text).join("");
-          const match = lineStr.match(LIST_PREFIX_RE);
-          let stripped = lineRuns.map((lr) => ({ ...lr }));
-          if (match) {
-            let toRemove = match[0].length;
-            while (toRemove > 0 && stripped.length) {
-              if (stripped[0].text.length <= toRemove) {
-                toRemove -= stripped[0].text.length;
-                stripped.shift();
-              } else {
-                stripped[0].text = stripped[0].text.slice(toRemove);
-                toRemove = 0;
-              }
-            }
-          }
-          if (mode !== "none") {
-            const prefix = mode === "bullet" ? styleVal : formatNumberPrefix(styleVal, lineIdx);
-            const alreadySame = match && match[0] === prefix;
-            if (!alreadySame) {
-              const baseRun = stripped[0] || lineRuns[0] || { ...fmt };
-              stripped.unshift({ ...baseRun, text: prefix });
-            }
-          }
-          newRuns.push(...stripped);
-        });
-        renderRunsToEditor(newRuns.length ? newRuns : [{ ...fmt, text: mode === "bullet" ? styleVal : mode === "number" ? formatNumberPrefix(styleVal, 0) : "" }]);
-        editor.focus();
-      };
-
-      const options =
-        activeTab === "bullets"
-          ? [
-              { label: "• Bullet", mode: "bullet", val: "• " },
-              { label: "◦ Circle", mode: "bullet", val: "◦ " },
-              { label: "▪ Square", mode: "bullet", val: "▪ " },
-              { label: "✓ Check", mode: "bullet", val: "✓ " },
-              { label: "None", mode: "none", val: "" },
-            ]
-          : [
-              { label: "1. 2. 3.", mode: "number", val: "decimal" },
-              { label: "a. b. c.", mode: "number", val: "lower-alpha" },
-              { label: "A. B. C.", mode: "number", val: "upper-alpha" },
-              { label: "i. ii. iii.", mode: "number", val: "lower-roman" },
-              { label: "None", mode: "none", val: "" },
-            ];
-      options.forEach((opt) => {
+      for (const [style, option] of [...listChoices(activeTab), ["none", { label: "None" }]]) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "sub-pill";
-        btn.textContent = opt.label;
-        btn.addEventListener("pointerdown", (e) => e.preventDefault());
-        btn.addEventListener("click", () => applyList(opt.mode, opt.val));
+        btn.textContent = option.label;
+        btn.classList.toggle("active", fmt.listStyle === style);
+        btn.onpointerdown = e => e.preventDefault();
+        btn.onclick = () => applyList(style);
         formatSubrow.appendChild(btn);
-      });
+      }
     }
   };
 
   if (!compactLayout.matches) studio.show(true);
   studio.bind(fmt, (key, value) => {
+    if (key === "bgColor") return applyBackground(value);
+    if (key === "listStyle") return applyList(value);
     if (key === "alignment") alignText(value);
     else if (key === "fontFamily") {
       applyStyleToSelection(key, fontFamilyCss(value, null, styleOpts.addedText), { fontFamily: value, sourceFont: "" });
@@ -2261,7 +2430,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (!c) return;
     activeTab = c.dataset.tab;
     textFormatDock.querySelectorAll(".fmt-circle").forEach((b) => b.classList.toggle("active", b === c));
-    fmtColorInput.value = activeTab === "bg" ? (fmt.bgColor || "#fef08a") : fmt.color;
+    fmtColorInput.value = activeTab === "bg" ? ((fmt.selectionBg ?? fmt.bgColor) || backgrounds[0]) : fmt.color;
     renderFormatSubrow();
   };
   const onBold = () => {
@@ -2284,10 +2453,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   };
   const onColorInput = () => {
     if (activeTab === "bg") {
-      fmt.bgColor = fmtColorInput.value;
-      applyStyleToSelection("backgroundColor", fmt.bgColor);
-      renderFormatSubrow();
-      return;
+      return applyBackground(fmtColorInput.value);
     }
     fmt.color = fmtColorInput.value;
     applyStyleToSelection("color", fmt.color);
@@ -2387,10 +2553,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (styleOpts.itemId) drawOverlay(overlay, pageIdx);
   };
 
-  const finish = (commit) => {
-    if (done) return;
-    done = true;
-    const unchanged = editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment;
+  const readBox = () => {
     const runs = extractRunsFromEditor(editor, fmt);
     const plain = runs.map((rn) => rn.text).join("");
     const box = wrap.getBoundingClientRect();
@@ -2398,15 +2561,51 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     // Allow for subpixel rounding between the browser and PDF text metrics.
     const autoWidth = styleOpts.addedText && !styleOpts.widthLocked && fmt.alignment === "left";
     const width = autoWidth ? Math.min(box.width + 1, (1 - normX) * page.width) : box.width;
-    fmt.width = Math.min(1, Math.max(1, width) / page.width);
-    fmt.height = Math.min(1, Math.max(1, box.height) / page.height);
-    wrap.remove();
-    const applying = commit && !((styleOpts.originalPdfText || styleOpts.itemId) && unchanged);
-    cleanup(applying);
-    if (applying) onCommit(plain, { ...fmt, runs });
+    const format = {
+      ...fmt, runs,
+      width: Math.min(1, Math.max(1, width) / page.width),
+      height: Math.min(1, Math.max(1, box.height) / page.height),
+    };
+    return { text: plain, format };
   };
 
-  activeEditorSession = { pageIdx, itemId: styleOpts.itemId, commit: () => finish(true), cancel: () => finish(false) };
+  const finish = (commit, snapshot) => {
+    if (done) return;
+    done = true;
+    const unchanged = editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment
+      && fmt.bgColor === (styleOpts.bgColor || null);
+    const applying = commit && !((styleOpts.originalPdfText || styleOpts.itemId) && unchanged);
+    if (applying) snapshot ??= readBox();
+    wrap.remove();
+    cleanup(applying);
+    if (applying) onCommit(snapshot.text, snapshot.format);
+  };
+
+  const copyBox = duplicate => {
+    const snapshot = readBox();
+    if (!snapshot.text.trim()) return showToast("Enter text first.");
+    // A copy is always new text. Never copy a replacement's source removal area.
+    const box = { ...snapshot.format, text: snapshot.text, widthLocked: !!styleOpts.widthLocked,
+      pageIndex: pageIdx, x: normX, y: normY, fontPage: styleOpts.fontPage };
+    if (box.text === initialText && editor.innerHTML === originalEditorHtml && box.text.includes("\n")) {
+      const source = styleOpts.originalPdfText && originalParagraph(pageIdx, {
+        x: normX, y: normY, width: styleOpts.width, height: styleOpts.height,
+      });
+      const page = pageViewport(pageIdx, 1);
+      box.lineLayout = styleOpts.lineLayout ?? source?.source_lines?.map(line => ({
+        dx: (line.x - normX) * page.width, dy: (line.y - normY) * page.height,
+        baseline: line.baseline_offset, height: line.height * page.height,
+      }));
+    }
+    if (!duplicate) return copyTextBox(box);
+    finish(true, snapshot);
+    placeTextCopy(box, pageIdx);
+  };
+
+  activeEditorSession = {
+    pageIdx, itemId: styleOpts.itemId, commit: () => finish(true), cancel: () => finish(false),
+    copyBox: () => copyBox(false), duplicateBox: () => copyBox(true),
+  };
   if (styleOpts.itemId) wrapper.classList.add("editing-item");
   if (styleOpts.itemId || sourceMask) {
     state.hoveredLineKey = null;
@@ -2425,6 +2624,9 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editRedoBtn.onclick = () => document.execCommand("redo");
 
   editor.focus();
+  if (!initialText && styleOpts.addedText && styleOpts.listStyle && styleOpts.listStyle !== "none") {
+    applyList(styleOpts.listStyle);
+  }
   if (styleOpts.itemId) {
     const selection = window.getSelection();
     const point = styleOpts.caretPoint;
@@ -2717,18 +2919,36 @@ function changedSourceLines(item) {
   return changes;
 }
 
+// Keep the original indents and variable leading until the copy is reflowed.
+function copiedTextLines(item) {
+  if (!item.lineLayout?.length || item.widthLocked || item.bgColor || item.alignment !== "left") return [item];
+  const lines = runsByLine(item.runs);
+  if (lines.length !== item.lineLayout.length || lines.some(line => !line.length)) return [item];
+  const page = pageViewport(item.pageIndex, 1);
+  const parts = item.lineLayout.map(({ dx, dy, baseline, height }, i) => ({
+    ...item, x: item.x + dx / page.width, y: item.y + dy / page.height,
+    baselineOffset: baseline, height: height / page.height, lineHeight: undefined,
+    text: lines[i].map(run => run.text).join(""), runs: lines[i],
+  }));
+  return parts.some(p => p.x < 0 || p.y < 0 || p.x >= 1 || p.y >= 1) ? [item] : parts;
+}
+
 function textOperations(items) {
   return {
     texts: items
       .filter((it) => it.kind === "text")
+      .flatMap(copiedTextLines)
       .map((it) => ({
         page_index: it.pageIndex,
+        font_page: it.fontPage,
         auto_width: !it.widthLocked,
         x: it.x,
         y: it.y,
         width: it.width,
         height: it.height,
         text: it.text,
+        line_height: it.lineHeight,
+        baseline_offset: it.baselineOffset,
         runs: (it.runs || []).map(serializeRun),
         alignment: it.alignment || "left",
         font_size: it.fontSize,
@@ -2905,6 +3125,9 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   if (resizeGrip) resizeGrip.hidden = true;
   const frame = canvas.parentElement.querySelector(".shape-selection");
   const selected = selectedPaintItem();
+  if (images.isEditable(selected) && selected.pageIndex === pageIdx) {
+    images.syncPreview(selected, w, h);
+  }
   if (frame) {
     frame.hidden = selected?.pageIndex !== pageIdx || state.spacePanning;
     if (!frame.hidden) {
@@ -2934,7 +3157,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   if (textLayer && window.matchMedia("(any-pointer: coarse)").matches) {
     const targets = new Map(Array.from(textLayer.querySelectorAll(".item-touch-target"), el => [el.dataset.id, el]));
     for (const item of pageItems) {
-      if (images.picking() && item.kind !== "image") continue;
+      if (images.picking() && !images.isEditable(item)) continue;
       // Leave large page backgrounds scrollable until explicitly selected.
       if (images.isOriginal(item) && item.id !== state.selectedId && !images.picking()
           && item.width * item.height > 0.45) continue;
@@ -2962,7 +3185,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     ctx.strokeStyle = "#2196f3";
     ctx.setLineDash([5, 3]);
     for (const item of pageItems) {
-      if (item.kind === "image" && !item.signMark && item.id !== state.selectedId) {
+      if (images.isEditable(item) && item.id !== state.selectedId) {
         ctx.strokeRect(item.x * w, item.y * h, item.width * w, item.height * h);
       }
     }
@@ -3130,25 +3353,8 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         color: item.color,
         bgColor: item.bgColor || null,
       });
-    } else if (item.kind === "image" && !item.signMark) {
-      if (!hasTextPreview || !images.inPlace(item)) images.draw(ctx, item, w, h);
     } else if (item.kind === "image") {
-      if (!(item._img instanceof HTMLImageElement)) {
-        const img = new Image();
-        img.addEventListener("load", redrawAllOverlays, { once: true });
-        img.src = item.dataUrl;
-        item._img = img;
-      }
-      if (item._img.complete && item._img.naturalWidth) {
-        const angle = item.rotation || 0;
-        const sideways = angle % 180 !== 0;
-        const width = sideways ? item.height * h : item.width * w;
-        const height = sideways ? item.width * w : item.height * h;
-        ctx.translate((item.x + item.width / 2) * w, (item.y + item.height / 2) * h);
-        ctx.rotate(angle * Math.PI / 180);
-        ctx.drawImage(item._img, -width / 2, -height / 2, width, height);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
+      if (!hasTextPreview || !images.inPlace(item)) images.draw(ctx, item, w, h);
     }
 
     if (item !== selected && item.id && item.id === state.selectedId) {
@@ -3241,7 +3447,7 @@ function getItemBounds(item) {
 
 function hitTest(pageIdx, nx, ny, canvas) {
   const candidates = state.items.filter(it => it.pageIndex === pageIdx &&
-    (!images.picking() || it.kind === "image")).reverse();
+    (!images.picking() || images.isEditable(it))).reverse();
   for (const item of candidates) {
     const b = getItemBounds(item);
     if (!b) continue;
@@ -3262,7 +3468,8 @@ function hitTest(pageIdx, nx, ny, canvas) {
 }
 
 function hitResizeHandle(item, nx, ny) {
-  if (!item || item.angle || item.kind === "draw" || item.kind === "markup") return false;
+  // Images use the dedicated corner handle, which respects the aspect lock.
+  if (!item || item.angle || item.kind === "image" || item.kind === "draw" || item.kind === "markup") return false;
   const b = getItemBounds(item);
   return Math.abs(nx - (b.x + b.w)) < 0.025 && Math.abs(ny - (b.y + b.h)) < 0.025;
 }
@@ -3334,6 +3541,7 @@ function editPlacedText(item, canvas, event) {
       return;
     }
     pushHistory();
+    delete item.lineLayout;
     Object.assign(item, fmt, { [key]: val });
     syncHistoryButtons();
     drawOverlay(canvas, item.pageIndex);
@@ -3769,10 +3977,43 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       textLayerDiv.setPointerCapture(event.pointerId);
       window.getSelection()?.removeAllRanges();
       hideTextSelectionMenu();
+    } else if (existingItem?.kind === "text") {
+      // A fast drag can reach another page before the first pointermove.
+      canvas.setPointerCapture(event.pointerId);
     }
     state.selectedId = existingItem?.id || null;
+    syncHistoryButtons();
     redrawAllOverlays();
     return true;
+  }
+
+  function positionTextBox(move, pointer) {
+    const frame = pagesContainer.children[pageIndexAtY(pointer.clientY)];
+    if (!frame || pointer.clientY < frame.getBoundingClientRect().top) return;
+    const dest = frame.matches(".page-wrapper") ? frame : frame.querySelector(".page-wrapper");
+    const index = Number(dest.dataset.page);
+    const item = move.target;
+    const previous = move.wrapper;
+    move.wrapper = dest;
+    item.pageIndex = index;
+    Object.assign(item, textBoxPosition(move.grab, pointer, dest.getBoundingClientRect(), state.crops[index]));
+    if (previous !== dest) {
+      const oldCanvas = previous.querySelector(".overlay-canvas");
+      if (oldCanvas) drawOverlay(oldCanvas, Number(previous.dataset.page));
+    }
+    const overlay = dest.querySelector(".overlay-canvas");
+    if (overlay) drawOverlay(overlay, index);
+  }
+
+  function scrollTextDrag(move) {
+    move.frame = null;
+    if (signal.aborted || pendingEditLine !== move) return;
+    const speed = textDragScroll(move.point, viewportEl.getBoundingClientRect());
+    const before = viewportEl.scrollTop;
+    if (speed) viewportEl.scrollTop += speed;
+    if (before !== viewportEl.scrollTop) {
+      move.frame = requestAnimationFrame(() => scrollTextDrag(move));
+    }
   }
 
   function movePdfText(e, nx, ny) {
@@ -3784,6 +4025,18 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       move.target = move.existingItem || movablePdfText(canvas, pageIdx, move.line);
       move.originX = move.target.x;
       move.originY = move.target.y;
+      if (move.target.kind === "text") {
+        // Keep the pointer capture alive even several pages away from the source.
+        pageObserver.unobserve(wrapper);
+        move.wrapper = wrapper;
+        const rect = wrapper.getBoundingClientRect();
+        move.grab = {
+          x: (move.startNx - move.originX) * rect.width, y: (move.startNy - move.originY) * rect.height,
+          width: move.target.width * rect.width, height: move.target.height * rect.height,
+        };
+        move.onScroll = () => positionTextBox(move, move.point);
+        viewportEl.addEventListener("scroll", move.onScroll, { passive: true, signal });
+      }
       if (!move.existingItem) {
         const { x, y, width, height } = move.line;
         const mask = maskOriginalText(wrapper, pageIdx, { x, y, width, height });
@@ -3792,12 +4045,18 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       }
       state.selectedId = move.target.id;
       state.hoveredLineKey = null;
-      if (state.tool === "editText") canvas.setPointerCapture(e.pointerId);
+      if (state.tool === "editText" && !move.grab) canvas.setPointerCapture(e.pointerId);
     }
     const item = move.target;
+    wrapper.classList.add("moving-item");
+    if (move.grab) {
+      move.point = e;
+      positionTextBox(move, e);
+      move.frame ??= requestAnimationFrame(() => scrollTextDrag(move));
+      return;
+    }
     item.x = Math.max(0, Math.min(1 - item.width, move.originX + nx - move.startNx));
     item.y = Math.max(0, Math.min(1 - item.height, move.originY + ny - move.startNy));
-    wrapper.classList.add("moving-item");
     drawOverlay(canvas, pageIdx);
   }
 
@@ -3810,17 +4069,22 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     const selectedItem = state.items.find(it => it.id === state.selectedId && it.pageIndex === pageIdx);
     const hit = touchId ? state.items.find(it => it.id === touchId) : hitTest(pageIdx, nx, ny, canvas);
     // Select for formatting or deletion without starting either drag path.
-    if (isTextHighlight(hit)) {
+    if (isDragLocked(hit)) {
       e.preventDefault();
       state.selectedId = hit.id;
       syncHistoryButtons();
       redrawAllOverlays();
       return;
     }
-    if (images.picking() && hit?.kind !== "image") {
+    if (images.picking() && !images.isEditable(hit)) {
       state.selectedId = null;
       syncHistoryButtons();
       redrawAllOverlays();
+      return;
+    }
+    // The dedicated resize grip handles the corner. Keep even short words draggable.
+    if (hit?.kind === "text") {
+      beginTextMove(e, nx, ny, hit);
       return;
     }
     if (hit && (touchId || hit.kind === "image")) {
@@ -3954,32 +4218,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       const style = { ...studio.defaults, addedText: true };
       spawnInlineTextarea(wrapper, nx, ny, "", style.fontSize, style, (val, fmt) => {
         if (!val.trim()) return;
-        pushHistory();
-        const id = uid();
-        state.items.push({
-          id,
-          kind: "text",
-          pageIndex: pageIdx,
-          x: nx,
-          y: ny,
-          width: fmt.width,
-          height: fmt.height,
-          text: val,
-          alignment: fmt.alignment,
-          lineHeight: fmt.lineHeight, baselineOffset: fmt.baselineOffset,
-          runs: fmt.runs || [],
-          fontSize: fmt.fontSize,
-          fontFamily: fmt.fontFamily,
-          fontWeight: fmt.fontWeight,
-          bold: fmt.bold,
-          italic: fmt.italic,
-          underline: fmt.underline,
-          color: fmt.color,
-          bgColor: fmt.bgColor || null,
-          opacity: 1.0,
-        });
-        state.selectedId = id;
-        syncHistoryButtons();
+        addTextBox({ ...fmt, text: val, pageIndex: pageIdx, x: nx, y: ny });
         drawOverlay(canvas, pageIdx);
       });
       return;
@@ -4061,7 +4300,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       let cursor = "";
       if (images.picking()) cursor = hit ? "pointer" : "default";
       else if (e.shiftKey) cursor = "text";
-      else if (isTextHighlight(hit)) cursor = "pointer";
+      else if (isDragLocked(hit)) cursor = "pointer";
       else if (hit) cursor = "grab";
       wrapper.style.setProperty("--hover-cursor", cursor);
     }
@@ -4079,7 +4318,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
 
     if (dragTarget && dragStart) {
-      if (dragStart.pointer != null && dragStart.pointer !== e.pointerId) return;
+      if (isDragLocked(dragTarget) || (dragStart.pointer != null && dragStart.pointer !== e.pointerId)) return;
       let dx = nx - dragStart.nx;
       let dy = ny - dragStart.ny;
       if (dragMode === "bounded-move") {
@@ -4145,8 +4384,15 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       pendingEditLine = null;
       wrapper.classList.remove("moving-item");
       if (!move.target) return;
+      if (move.grab) {
+        cancelAnimationFrame(move.frame);
+        viewportEl.removeEventListener("scroll", move.onScroll);
+        pageObserver.observe(wrapper);
+        if (event.type === "pointerup") positionTextBox(move, event);
+      }
       if (event.type === "pointercancel" ||
-          (Math.abs(move.target.x - move.originX) < 1e-6 && Math.abs(move.target.y - move.originY) < 1e-6)) {
+          (move.target.pageIndex === pageIdx && Math.abs(move.target.x - move.originX) < 1e-6 &&
+           Math.abs(move.target.y - move.originY) < 1e-6)) {
         restoreHistory(move.before);
         state.selectedId = move.previousId;
         if (!move.existingItem) refreshCleanPageBackground(pageIdx);
@@ -4158,7 +4404,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
         setTimeout(() => { suppressNextClick = false; }, 120);
       }
       syncHistoryButtons();
-      drawOverlay(canvas, pageIdx);
+      if (move.grab) redrawAllOverlays();
+      else drawOverlay(canvas, pageIdx);
       return;
     }
 
@@ -4232,7 +4479,7 @@ function runSearch(query, navigate = true) {
   state.searchMatches = [];
   state.activeSearchIdx = -1;
   if (!q) {
-    searchCount.textContent = "0 matches";
+    updateSearchControls();
     redrawAllOverlays();
     return;
   }
@@ -4254,7 +4501,7 @@ function runSearch(query, navigate = true) {
     state.activeSearchIdx = 0;
     if (navigate) scrollToSearchMatch(0);
   }
-  searchCount.textContent = `${state.searchMatches.length} matches`;
+  updateSearchControls();
   redrawAllOverlays();
 }
 
@@ -4271,39 +4518,60 @@ function scrollToSearchMatch(idx) {
   });
 }
 
-searchToggleBtn.addEventListener("click", () => {
-  searchBar.classList.toggle("hidden");
-  if (searchBar.classList.contains("hidden")) runSearch("");
-  else {
-    searchInput.focus();
-    runSearch(searchInput.value);
+function setSearchVisible(visible) {
+  searchBar.classList.toggle("hidden", !visible);
+  searchToggleBtn.setAttribute("aria-expanded", String(visible));
+}
+
+function updateSearchControls() {
+  const count = state.searchMatches.length;
+  const position = state.activeSearchIdx + 1;
+  if (compactLayout.matches) {
+    searchCount.textContent = `${position} / ${count}`;
+  } else {
+    searchCount.textContent = count > 1 ? `${position} of ${count} matches` :
+      count === 1 ? "1 match" : "0 matches";
   }
+  searchPrevBtn.disabled = searchNextBtn.disabled = count < 2;
+}
+
+function moveSearchMatch(step) {
+  const count = state.searchMatches.length;
+  if (!count) return;
+  state.activeSearchIdx = (state.activeSearchIdx + step + count) % count;
+  scrollToSearchMatch(state.activeSearchIdx);
+  updateSearchControls();
+  redrawAllOverlays();
+}
+
+searchToggleBtn.addEventListener("click", () => {
+  const opening = searchBar.classList.contains("hidden");
+  setSearchVisible(opening);
+  if (opening) searchInput.focus();
+  runSearch(opening ? searchInput.value : "");
 });
 searchCloseBtn.addEventListener("click", () => {
-  searchBar.classList.add("hidden");
+  setSearchVisible(false);
   searchInput.value = "";
   runSearch("");
+  searchToggleBtn.focus({ preventScroll: true });
 });
 searchInput.addEventListener("input", () => runSearch(searchInput.value));
-searchNextBtn.addEventListener("click", () => {
-  if (!state.searchMatches.length) return;
-  state.activeSearchIdx = (state.activeSearchIdx + 1) % state.searchMatches.length;
-  scrollToSearchMatch(state.activeSearchIdx);
-  redrawAllOverlays();
+searchInput.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  moveSearchMatch(event.shiftKey ? -1 : 1);
 });
-searchPrevBtn.addEventListener("click", () => {
-  if (!state.searchMatches.length) return;
-  state.activeSearchIdx = (state.activeSearchIdx - 1 + state.searchMatches.length) % state.searchMatches.length;
-  scrollToSearchMatch(state.activeSearchIdx);
-  redrawAllOverlays();
-});
+searchNextBtn.addEventListener("click", () => moveSearchMatch(1));
+searchPrevBtn.addEventListener("click", () => moveSearchMatch(-1));
 
 // Keyboard shortcuts
 window.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
   if (!state.pdfDoc) return;
   if (e.key === "Escape") {
-    if (state.tool === "crop") setActiveTool("select");
+    if (searchBar.contains(e.target)) searchCloseBtn.click();
+    else if (state.tool === "crop") setActiveTool("select");
     else if (sampleCoverId) stopCoverSampling();
     else if (sidebarEl.classList.contains("open")) closeMobileSidebar();
     else if (!activeEditorSession && !searchBar.classList.contains("hidden")) searchCloseBtn.click();
@@ -4395,27 +4663,40 @@ function syncCoverTools() {
   const item = state.tool === "select" ? getSelectedItem() : null;
   const selected = item?.kind === "redact";
   const tool = selected ? coverTool(item) : state.tool;
-  const visible = state.pdfDoc && (tool === "redact" || (tool === "whiteout" && selected));
+  const visible = state.pdfDoc && (tool === "redact" || tool === "whiteout");
   document.querySelector("#cover-tools").classList.toggle("hidden", !visible);
+  if (sampleCoverId && (!selected || sampleCoverId !== item.id)) stopCoverSampling();
+  if (!visible) return;
+  syncToolHeading(document.querySelector("#cover-icon"), document.querySelector("#cover-tool-title"), tool);
+  const hint = document.querySelector("#cover-hint");
+  hint.hidden = selected;
+  hint.textContent = tool === "whiteout"
+    ? "Drag over the area to cover. Select the box to match the page color."
+    : "Drag over sensitive content or search for text. Review the marked areas before export.";
+  const color = document.querySelector("#cover-color");
+  color.hidden = !selected;
+  if (selected) {
+    color.style.setProperty("--fill", item.fillColor);
+    color.querySelector("output").textContent = item.fillColor.toUpperCase();
+  }
   document.querySelector("#cover-search").hidden = tool !== "redact";
   document.querySelector("#cover-sample").hidden = !selected || tool !== "whiteout";
   document.querySelector("#cover-label-field").hidden = !selected || tool !== "redact";
   document.querySelector("#cover-copy").hidden = !selected || visiblePages().length < 2;
   document.querySelector("#cover-label").value = item?.label || "";
-  if (!selected || sampleCoverId !== item.id) stopCoverSampling();
 }
 
 function stopCoverSampling() {
   sampleCoverId = null;
   pagesContainer.classList.remove("sampling-color");
-  document.querySelector("#cover-sample").textContent = "Pick page color";
+  document.querySelector("#cover-sample span").textContent = "Pick page color";
 }
 
 document.querySelector("#cover-sample").onclick = () => {
   if (sampleCoverId) return stopCoverSampling();
   sampleCoverId = state.selectedId;
   pagesContainer.classList.add("sampling-color");
-  document.querySelector("#cover-sample").textContent = "Cancel color pick";
+  document.querySelector("#cover-sample span").textContent = "Cancel color pick";
   showToast("Tap a color on the PDF page");
 };
 
