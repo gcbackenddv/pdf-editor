@@ -650,6 +650,13 @@ def _rich_text(edit, resources, embedded, outline_names, outlines, families, lin
     return _runs_to_html(pieces, edit.alignment, line_height), css, archive, baseline
 
 
+def _align_text_baseline(rect, edit, baseline):
+    if edit.baseline_offset is not None and edit.runs[0].source_font:
+        baseline = edit.baseline_offset
+    html_baseline = 0.8 + ((edit.line_height or 1.25) - 1) / 2
+    rect.y0 += (baseline - html_baseline) * edit.runs[0].font_size
+
+
 def _insert_standard_line(page, rect, edit, resources):
     """Keep the PDF's standard font and baseline when no HTML layout is needed."""
     if len(edit.runs) != 1 or edit.alignment != "left":
@@ -778,6 +785,9 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         text_edits = [*req.text_replacements, *req.texts]
         edited_pages = {op.page_index for op in text_edits
                         if op.page_index < page_count and any(run.source_font for run in op.runs)}
+        # Pasted text can refer to a subset embedded only on its original page.
+        edited_pages.update(t.font_page for t in req.texts
+                            if t.font_page is not None and t.font_page < page_count)
         source_fonts = {index: doc[index].get_fonts() for index in edited_pages}
         embedded = embedded_fonts(doc, source_fonts)
 
@@ -861,10 +871,7 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 if (rep.auto_width and rep.alignment == "left" and "\n" not in rep.new_text
                         and rep.height * ph < 2 * rep.font_size):
                     text_rect.x1 = min(pw, text_rect.x1 + rep.font_size)
-                if rep.baseline_offset is not None and rep.runs[0].source_font:
-                    baseline = rep.baseline_offset
-                html_baseline = 0.8 + (line_height - 1) / 2
-                text_rect.y0 += (baseline - html_baseline) * rep.runs[0].font_size
+                _align_text_baseline(text_rect, rep, baseline)
                 _insert_sized_html(page, text_rect, content, rep.runs, css=css, archive=archive)
                 continue
             fontname = _resolve_pymupdf_font(
@@ -1043,9 +1050,14 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                               underline=t.underline, color=t.color, alpha=round(t.opacity * 255))
                 t = t.model_copy(update={"runs": [run]})
             if t.runs:
-                content, css, archive, _ = _rich_text(
-                    t, source_fonts.get(t.page_index, ()), embedded, outline_names, outlines, families
+                resources = source_fonts.get(t.font_page, source_fonts.get(t.page_index, ()))
+                if _insert_standard_line(page, rect, t, resources):
+                    continue
+                content, css, archive, baseline = _rich_text(
+                    t, resources, embedded, outline_names, outlines, families, t.line_height or 1.25
                 )
+                if t.runs[0].source_font:
+                    _align_text_baseline(rect, t, baseline)
                 _insert_sized_html(page, rect, content, t.runs, css=css, archive=archive)
                 continue
             t_font = _resolve_pymupdf_font(
