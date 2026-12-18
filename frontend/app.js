@@ -1353,7 +1353,7 @@ textSelectionMenu.addEventListener("click", (e) => {
     const runs = selectedPdfRuns(lines, selData.text);
     const source = runs[0] || lines[0];
     const estFontSize = source?.font_size || Math.max(10, Math.round((first.height * 600) * 0.72));
-    const style = { ...source, lineHeight: lines[0]?.line_height, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX, height: maxY - minY,
+    const style = { ...source, needs_review: lines.some(l => l.needs_review), lineHeight: lines[0]?.line_height, originalPdfText: true, fontFamily: source?.font_family, width: maxX - minX, height: maxY - minY,
       runs: runs.length ? runs : [{ ...source, text: selData.text }] };
 
     spawnInlineTextarea(wrapper, minX, minY, selData.text, estFontSize, style, (val, fmt) => {
@@ -1696,11 +1696,15 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   document.querySelectorAll(".inline-editor-wrap").forEach((el) => el.remove());
 
   const styleOpts = typeof color === "object" ? { ...color } : { color };
+  if (styleOpts.needs_review || initialText?.includes("\ufffd")) {
+    showToast("Some letters were reconstructed from PDF glyphs. Check the text before saving.", 6000);
+  }
   const firstRun = styleOpts.runs?.[0];
   const firstRunWeight = Number(firstRun?.font_weight ?? firstRun?.fontWeight);
   const fmt = {
     width: styleOpts.width,
     lineHeight: styleOpts.lineHeight,
+    baselineOffset: styleOpts.baselineOffset,
     alignment: styleOpts.alignment || "left",
     sourceFont: firstRun?.source_font || firstRun?.sourceFont,
     fontSize: Number(fontSize) || 14,
@@ -2154,6 +2158,15 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     : null;
   wrap.appendChild(editor);
   wrapper.appendChild(wrap);
+  if (Number.isFinite(fmt.baselineOffset) && fmt.sourceFont) {
+    // Measure the browser's actual first-line baseline, including line-height.
+    const probe = document.createElement("span");
+    probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+    editor.prepend(probe);
+    const baseline = probe.getBoundingClientRect().top - editor.getBoundingClientRect().top;
+    probe.remove();
+    editor.style.transform = `translateY(${fmt.baselineOffset * basePx - baseline}px)`;
+  }
   wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
   wrap.addEventListener("pointerup", (e) => e.stopPropagation());
   wrap.addEventListener("click", (e) => e.stopPropagation());
@@ -2300,6 +2313,18 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
 // render must never overwrite the page if the user cancels the edit.
 const cleanRenders = new WeakMap();
 
+function originalParagraph(pageIdx, rect) {
+  return state.textLinesByPage[pageIdx]?.find(line =>
+    line.x === rect.x && line.y === rect.y && line.width === rect.width && line.height === rect.height);
+}
+
+// MuPDF removes each glyph intersecting the rectangle. Tall font bounds
+// can overlap adjacent rows, so target the middle of a known single line.
+function removalRect(pageIdx, rect, singleLine = false) {
+  if (!singleLine && originalParagraph(pageIdx, rect)?.source_lines?.length !== 1) return rect;
+  return { ...rect, y: rect.y + rect.height * 0.375, height: rect.height * 0.25 };
+}
+
 function cleanPageImage(pdfCanvas, pageIdx, sourceRect = null) {
   const rects = state.items
     .filter(it => it.kind === "textReplace" && it.pageIndex === pageIdx)
@@ -2310,7 +2335,7 @@ function cleanPageImage(pdfCanvas, pageIdx, sourceRect = null) {
     page_index: pageIdx,
     rotation_delta: state.rotations[pageIdx] || 0,
     scale: Math.min(8, Math.max(0.11, pdfCanvas.width / parseFloat(pdfCanvas.style.width) * 1.35 * state.zoom)),
-    rects,
+    rects: rects.map(rect => removalRect(pageIdx, rect)),
     remove_images: removed.map(item => item.image_index),
   });
   const previous = cleanRenders.get(pdfCanvas);
@@ -2493,6 +2518,49 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
   paint(false);
 }
 
+function runsByLine(runs) {
+  const lines = [[]];
+  for (const run of runs) {
+    run.text.split("\n").forEach((text, i) => {
+      if (i) lines.push([]);
+      if (!text) return;
+      const current = lines.at(-1);
+      const previous = current.at(-1);
+      const part = serializeRun({ ...run, text });
+      if (previous && Object.keys(part).every(k => k === "text" || part[k] === previous[k])) {
+        previous.text += text;
+      } else current.push(part);
+    });
+  }
+  return lines;
+}
+
+// A paragraph can have variable leading and indents. For in-place edits
+// with intact line breaks, leave unchanged PDF lines completely untouched.
+function changedSourceLines(item) {
+  if (item.widthLocked || item.bgColor || item.x !== item.origX || item.y !== item.origY ||
+      (item.alignment && item.alignment !== "left") || !item.newText?.includes("\n")) return [item];
+  const source = originalParagraph(item.pageIndex, {
+    x: item.origX, y: item.origY, width: item.origWidth, height: item.origHeight,
+  });
+  const boxes = source?.source_lines;
+  if (!boxes?.length || boxes.some((box, i) => i && box.y < boxes[i-1].y + boxes[i-1].height)) return [item];
+  const before = runsByLine(source.runs);
+  const after = runsByLine(item.runs || []);
+  if (before.length !== boxes.length || after.length !== boxes.length ||
+      after.some((line, i) => !line.length || line[0].font_size !== before[i][0]?.font_size)) return [item];
+  const changes = [];
+  boxes.forEach((box, i) => {
+    if (JSON.stringify(before[i]) === JSON.stringify(after[i])) return;
+    changes.push({ ...item, singleLine: true, x: box.x, y: box.y, origX: box.x, origY: box.y,
+      origWidth: box.width, origHeight: box.height, height: box.height,
+      width: Math.min(1 - box.x, Math.max(box.width, item.width)),
+      baselineOffset: box.baseline_offset, lineHeight: undefined,
+      newText: after[i].map(run => run.text).join(""), runs: after[i] });
+  });
+  return changes;
+}
+
 function textOperations(items) {
   return {
     texts: items
@@ -2519,8 +2587,17 @@ function textOperations(items) {
       })),
     text_replacements: items
       .filter((it) => it.kind === "textReplace")
+      .flatMap(changedSourceLines)
+      .map(it => {
+        const rect = removalRect(it.pageIndex, {
+          x: it.origX, y: it.origY, width: it.origWidth, height: it.origHeight,
+        }, it.singleLine);
+        return { ...it, origY: rect.y, origHeight: rect.height };
+      })
       .map((it) => ({
+        baseline_offset: it.baselineOffset,
         page_index: it.pageIndex,
+        auto_width: !it.widthLocked,
         orig_x: it.origX,
         orig_y: it.origY,
         orig_width: it.origWidth,
@@ -2965,6 +3042,7 @@ function movablePdfText(canvas, pageIdx, line) {
     x: line.x, y: line.y,
     width: Math.min(1, Math.max(line.width, (width + 1) / Number(canvas.dataset.logicalW))),
     height: line.height, newText: line.text, lineHeight: line.line_height, runs,
+    baselineOffset: line.source_lines?.[0]?.baseline_offset,
     fontSize: line.font_size, fontFamily: line.font_family, fontWeight: line.font_weight,
     bold: line.bold, italic: line.italic, color: line.color,
   };
@@ -3142,7 +3220,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
           italic: !!ln.italic,
           width: ln.width,
           height: ln.height,
-          lineHeight: ln.line_height,
+          needs_review: ln.needs_review, lineHeight: ln.line_height, baselineOffset: ln.source_lines?.[0]?.baseline_offset,
           runs: ln.runs || [],
         };
         spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
@@ -3162,7 +3240,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
             height: fmt.height,
             newText: val,
             alignment: fmt.alignment,
-            lineHeight: fmt.lineHeight,
+            lineHeight: fmt.lineHeight, baselineOffset: fmt.baselineOffset,
             runs: fmt.runs || [],
             fontSize: fmt.fontSize,
             fontFamily: fmt.fontFamily,
@@ -3660,7 +3738,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
         italic: !!ln.italic,
         width: ln.width,
         height: ln.height,
-        lineHeight: ln.line_height,
+        needs_review: ln.needs_review, lineHeight: ln.line_height, baselineOffset: ln.source_lines?.[0]?.baseline_offset,
         runs: ln.runs || [],
       };
       spawnInlineTextarea(wrapper, ln.x, ln.y, ln.text, ln.font_size || 12, styleObj, (val, fmt) => {
@@ -3680,7 +3758,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
           height: fmt.height,
           newText: val,
           alignment: fmt.alignment,
-          lineHeight: fmt.lineHeight,
+          lineHeight: fmt.lineHeight, baselineOffset: fmt.baselineOffset,
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
@@ -3731,7 +3809,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
           height: fmt.height,
           text: val,
           alignment: fmt.alignment,
-          lineHeight: fmt.lineHeight,
+          lineHeight: fmt.lineHeight, baselineOffset: fmt.baselineOffset,
           runs: fmt.runs || [],
           fontSize: fmt.fontSize,
           fontFamily: fmt.fontFamily,
