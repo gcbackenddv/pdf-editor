@@ -1,4 +1,5 @@
 import base64
+from hashlib import sha256
 import json
 import random
 from pathlib import Path
@@ -62,10 +63,17 @@ def test_font_weight_detection():
     assert _classify_font("DejaVuSans", 4) == ("sans", False, False)
 
 
-def test_frontend_served():
-    res = client.get("/")
+@pytest.mark.parametrize("path", ["/", "/index.html"])
+def test_frontend_served(path):
+    res = client.get(path)
     assert res.status_code == 200
     assert "PDF Editor" in res.text
+    assert res.headers["cache-control"] == "no-store"
+    for name in ("styles.css", "studio.css", "app.js"):
+        asset = client.get(f"/{name}")
+        assert asset.status_code == 200
+        digest = sha256(asset.content).hexdigest()[:16]
+        assert f'"/{name}?v={digest}"' in res.text
 
 
 def test_pdf_info():
@@ -731,3 +739,21 @@ def test_apply_large_image_operations_file():
     assert response.status_code == 200
     with fitz.open(stream=response.content, filetype="pdf") as edited:
         assert edited[0].get_image_info()[0]["width"] == 600
+
+
+def test_duplicate_page_can_be_edited_independently():
+    operations = {
+        "blank_pages": [{"source_page": 0, "width": 400, "height": 300}],
+        "page_order": [0, 3, 1, 2],
+        "texts": [{"page_index": 3, "x": .1, "y": .6, "width": .8, "text": "Copy only"}],
+    }
+    res = client.post(
+        "/api/pdf/apply", files={"file": ("sample.pdf", make_sample_pdf(), "application/pdf")},
+        data={"operations": json.dumps(operations)},
+    )
+    assert res.status_code == 200
+    with fitz.open(stream=res.content) as doc:
+        assert len(doc) == 4
+        assert doc[0].get_text().strip() == "SECRET_TOKEN_123"
+        assert doc[1].get_text().splitlines() == ["SECRET_TOKEN_123", "Copy only"]
+        assert doc[1].rect == doc[0].rect
