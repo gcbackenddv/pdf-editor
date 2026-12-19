@@ -27,6 +27,7 @@ export function setupImages({
   const assets = new Map();
   let picking = false;
   let replacement = null;
+  const pendingImports = new Set();
   let editingOpacity = false;
   let selectedId = null;
   let thumbnailKey = null;
@@ -37,6 +38,7 @@ export function setupImages({
     thumbnailKey = null;
     catalog.clear();
     assets.clear();
+    pendingImports.clear();
     picking = false;
     replacement = null;
     state.imagesReady = false;
@@ -424,6 +426,7 @@ export function setupImages({
   }
 
   async function operations() {
+    await Promise.all(pendingImports);
     const images = [];
     for (const item of state.items) {
       if (item.kind !== "image" || isOriginal(item) || inPlace(item) || state.deleted.has(item.pageIndex)) continue;
@@ -442,7 +445,41 @@ export function setupImages({
     upload.click();
   }
 
-  async function insert(file, target) {
+  // Only the Image picker uses segmentation. Keep full-resolution colors on
+  // the client and send just a thumbnail to the editor's own server.
+  async function automaticCutout(image) {
+    const size = 320;
+    const preview = canvas(size, size);
+    const ctx = preview.getContext("2d");
+    ctx.drawImage(image, 0, 0, size, size);
+    const pixels = ctx.getImageData(0, 0, size, size);
+    const rgb = new Uint8Array(size * size * 3);
+    for (let i = 0, j = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i + 3] < 250) return null;
+      rgb[j++] = pixels.data[i];
+      rgb[j++] = pixels.data[i + 1];
+      rgb[j++] = pixels.data[i + 2];
+    }
+    showToast("Removing background…", 1500);
+    const response = await fetch("/api/image/foreground", {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" },
+      body: rgb, signal: AbortSignal.timeout(15000),
+    });
+    if (response.status === 204) return cutoutImage(image);
+    if (!response.ok) throw new Error("Background removal unavailable");
+    const mask = new Uint8Array(await response.arrayBuffer());
+    if (mask.length !== size * size) throw new Error("Invalid background mask");
+    for (let i = 0; i < mask.length; i++) pixels.data[i * 4 + 3] = mask[i];
+    ctx.putImageData(pixels, 0, 0);
+    const result = canvas(image.width, image.height);
+    const output = result.getContext("2d");
+    output.drawImage(image, 0, 0);
+    output.globalCompositeOperation = "destination-in";
+    output.drawImage(preview, 0, 0, image.width, image.height);
+    return result;
+  }
+
+  async function insert(file, target, fromPicker = false) {
     const doc = state.pdfDoc;
     if (!doc || !file) return;
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
@@ -450,12 +487,25 @@ export function setupImages({
     }
     const image = await decode(file);
     if (doc !== state.pdfDoc || (target && !state.items.includes(target))) return;
-    const transparent = target?.signMark ? cutoutImage(image) : null;
+    let transparent = null;
+    if (target?.signMark) {
+      transparent = cutoutImage(image);
+    } else if (fromPicker) {
+      const previous = target?.source;
+      try {
+        transparent = await automaticCutout(image);
+      } catch {
+        transparent = cutoutImage(image);
+      }
+      if (doc !== state.pdfDoc || (target && (!state.items.includes(target) || target.source !== previous))) return;
+      showToast(transparent ? "Background removed" : "Original image kept. No background to remove.");
+    }
     const source = storeImage(image, transparent, file);
+    const placement = imageSource(source, !!transparent);
     if (target) {
       pushHistory();
       markChanged(target);
-      Object.assign(target, imageSource(source, !!transparent), { crop: null, flipX: false, flipY: false, rotation: 0 });
+      Object.assign(target, placement, { crop: null, flipX: false, flipY: false, rotation: 0 });
       if (target.signMark) {
         const name = target.signMark.name;
         target.signMark = { name, mode: name === "stamp" ? "stamp" : "import" };
@@ -463,13 +513,15 @@ export function setupImages({
       sync();
       redraw();
     } else {
-      placeCenteredImage({ source, aspect: image.width / image.height });
+      placeCenteredImage({ ...placement, aspect: image.width / image.height });
     }
   }
 
   upload.addEventListener("cancel", () => { replacement = null; });
   upload.addEventListener("change", () => {
-    insert(upload.files[0], replacement).catch(report);
+    const pending = insert(upload.files[0], replacement, true);
+    pendingImports.add(pending);
+    pending.catch(report).finally(() => pendingImports.delete(pending));
     replacement = null;
     upload.value = "";
   });
