@@ -1,0 +1,69 @@
+.review-panel [hidden], #annotation-dialog [hidden] { display:none !important }
+.review-panel, #annotation-dialog { font: 500 14px Studio, sans-serif; color:var(--inspector-ink); min-width:0 }
+.review-fields, .review-list { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) }
+.review-panel label, #annotation-dialog label { min-width:0; font-weight:580; font-size:13px }
+.review-fields > label, .review-pair > label { display:grid; gap:7px }
+.review-pair { display:grid; grid-template-columns:minmax(0, 1fr) minmax(66px, 32%); gap:10px }
+.review-inline, .review-count, .review-inline label { display:flex; align-items:center; gap:10px }
+.review-inline label { gap:6px }
+.review-inline > button, .review-inline > label { flex:1 }
+.review-panel input, #annotation-dialog input { accent-color:var(--primary); margin:0 }
+:is(.review-panel,#annotation-dialog) :is(input:not([type=range],[type=radio],[type=checkbox],[type=file]),select,textarea) {
+  background:white; border:1px solid var(--inspector-line); border-radius:9px; padding:9px;
+  font: 480 14px Studio, sans-serif; color:var(--text); width:100%; min-width:0; line-height:1.4;
+}
+:is(.review-panel,#annotation-dialog) input[type=color] { height:40px; padding:4px 6px; cursor:pointer }
+:is(.review-panel,#annotation-dialog) :is(input,select,textarea,button):focus-visible { outline:2px solid var(--primary); outline-offset:1px }
+.review-switch { display:flex; padding:4px; gap:4px; border-radius:10px; background:#f4f5f8 }
+.review-switch label { text-align:center; padding:8px; flex:1; border-radius:7px; cursor:pointer }
+.review-switch label:has(:checked) { background:white; color:var(--primary-hover); box-shadow:0 1px 5px #15203317 }
+.review-switch input, .review-upload input { position:absolute; opacity:0; width:1px; height:1px }
+.review-switch label:focus-within, .review-upload:focus-within { outline:1px solid var(--primary) }
+.review-primary, .review-secondary, .review-upload {
+  display:block; cursor:pointer; font:600 14px Studio,sans-serif; border:1px solid var(--inspector-line);
+  color:var(--inspector-ink); border-radius:9px; background:white; padding:11px; text-align:center;
+}
+.review-primary { background:var(--primary); color:white; border-color:var(--primary); box-shadow:0 3px 7px #ed202921 }
+.review-primary:hover { background:var(--primary-hover) }
+.review-secondary:hover, .review-upload:hover { background:var(--primary-soft); color:var(--primary-hover) }
+.review-primary:disabled { opacity:.5; cursor:default }
+#wm-form { gap:11px }
+#wm-form .inspector-sliders { padding-top:12px; gap:9px }
+#wm-logo { display:block; width:100%; height:90px; object-fit:contain; margin:0 0 10px; background:#f7f8fb; border-radius:10px }
+#wm-status, .review-list, .review-list small { color:var(--muted); font-size:12px; line-height:1.5 }
+#wm-status.error, #comment-delete { color:var(--primary-hover) }
+#annotation-modes { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px }
+#annotation-modes button:first-child { grid-column:1/-1 }
+#annotation-modes button[aria-pressed=true] { background:var(--primary-soft); color:var(--primary-hover); border-color:#ffc7c9 }
+#annotation-modes :is(u,s) { font:600 15px Georgia,serif }
+.review-count { border-top:1px solid var(--inspector-line); padding-top:16px }
+.review-list { gap:8px }
+.review-list:empty { display:none }
+.review-list > div { border:1px solid var(--inspector-line); border-radius:10px; display:flex; align-items:center; padding:5px; gap:4px }
+.review-list button { display:grid; gap:2px; font:inherit; text-align:left; background:none; color:var(--inspector-ink); border:0; cursor:pointer; padding:6px; border-radius:6px }
+.review-list button:first-child { flex:1; min-width:0; padding-left:12px; border-left:3px solid var(--entry-color) }
+.review-list button:last-child { color:var(--muted); padding:10px }
+.review-list button:hover { background:#fff5f5; color:var(--primary-hover) }
+.review-list :is(strong,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.review-list strong { font-size:13px; font-weight:600 }
+#annotation-dialog { padding:22px; border:0; border-radius:18px; width:min(420px,94vw); box-shadow:0 12px 64px #12192626 }
+#annotation-dialog::backdrop { background:#11182750 }
+#annotation-dialog textarea { resize:vertical; min-height:74px }
+#annotation-dialog .inspector-sliders, #annotation-fade { padding:0; border:0 }
+@media (min-width:901px) and (max-width:1299px) {
+  #ribbon #tools-bar { margin-left:0; gap:0 }
+  #ribbon .dock-btn { padding-inline:5px; min-width:34px }
+}
+@media(max-width:900px) {
+  .review-panel .inspector-header { position:sticky; top:0; z-index:1; background:white; padding:10px 0 }
+  .review-panel .review-fields { gap:10px }
+  .review-panel .inspector-sliders { padding-top:8px }
+  #annotation-modes { grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px }
+  #annotation-modes button:first-child { grid-column:auto }
+  #annotation-modes button:not([hidden]) { flex-direction:column; font-size:clamp(9px,2.7vw,12px); padding:6px 1px; gap:4px }
+}
+@media(max-width:759px) and (min-height:540px) {
+  #tools-bar { grid-template-columns:repeat(7,minmax(0,1fr)) }
+  #tools-bar .dock-label { font-size:clamp(9px,2.5vw,11px) }
+  #tools-bar [data-tool=watermark] .dock-label { font-size:clamp(8px,2.33vw,11px) }
+}
