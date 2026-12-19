@@ -25,6 +25,14 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
   const toggle = el("styles-toggle");
   const header = panel.querySelector(".inspector-header");
   const footer = panel.querySelector(".studio-footer");
+  const duplicateButton = el("type-duplicate");
+  function showSelection(selected) {
+    if (!session && selected) {
+      if (duplicateButton.parentElement !== footer) footer.append(duplicateButton);
+    } else if (duplicateButton.parentElement === footer) {
+      el("type-remove").before(duplicateButton);
+    }
+  }
   const family = el("type-family");
   const weight = el("type-weight");
   const size = el("type-size");
@@ -54,10 +62,27 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
       button.setAttribute("aria-pressed", String(button.dataset.list === group));
     }
   }
-  const defaults = {
-    fontFamily: "sans", fontWeight: 400, fontSize: 16, color: "#2563eb",
-    italic: false, underline: false, alignment: "left", bgColor: null, listStyle: "none",
+  const initialStyle = {
+    fontFamily: "sans", fontWeight: 400, fontSize: 16, color: "#20242d",
+    bold: false, italic: false, underline: false, strike: false, alignment: "left",
+    bgColor: null, listStyle: "none", sourceFont: "", fontPage: undefined,
   };
+  const defaults = { ...initialStyle };
+
+  // Only carry typography into the next empty box, never text or PDF geometry.
+  function rememberStyle(format, page) {
+    const run = format.runs.length === 1 ? format.runs[0] : format;
+    const { fontFamily, fontSize, fontWeight, italic, underline, strike, color, sourceFont } = run;
+    Object.assign(defaults, {
+      fontFamily, fontSize, fontWeight, bold: fontWeight >= 600, italic, underline, strike, color,
+      alignment: format.alignment, bgColor: run.bgColor ?? format.selectionBg ?? format.bgColor,
+      sourceFont, fontPage: sourceFont ? page : undefined,
+    });
+  }
+  function resetStyle(saved) {
+    Object.assign(defaults, initialStyle, saved);
+    sync();
+  }
   let session;
   const show = visible => {
     panel.hidden = !visible;
@@ -140,7 +165,10 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
     if (key === "underline" && value) fmt.strike = false;
     if (key !== "bgColor" || !session) fmt[key] = value;
     if (key === "fontWeight") fmt.bold = value >= 600;
-    if (key === "fontFamily") fmt.sourceFont = "";
+    if (key === "fontFamily") {
+      fmt.sourceFont = "";
+      fmt.fontPage = undefined;
+    }
     session?.change(key, value);
     sync();
   }
@@ -188,7 +216,7 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
     else if (format) change(format, !fmt[format]);
   });
   el("type-copy").onclick = copy;
-  el("type-duplicate").onclick = duplicate;
+  duplicateButton.onclick = duplicate;
   el("type-paste").onclick = paste;
   el("type-remove").onclick = () => remove();
   el("type-apply").onclick = () => {
@@ -198,12 +226,14 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
   };
   sync();
   return {
-    defaults, sync, show, chooseFamily,
+    defaults, rememberStyle, resetStyle, sync, show, chooseFamily, showSelection,
     contains: target => panel.contains(target) || toggle.contains(target),
     bind(fmt, change, original = false) {
       session = fmt ? { fmt, change, original } : null;
+      if (session) showSelection(false);
       el("styles-close").hidden = !!session;
-      (session ? header : footer).append(el("type-apply"));
+      if (session) header.append(el("type-apply"));
+      else footer.prepend(el("type-apply"));
       if (!fmt && compact.matches) show(false);
       sync();
     },
