@@ -5,7 +5,7 @@ import { removePaper } from "/ink.js?v=1";
 export function setupImages({
   state, getSelectedItem, currentPage, setActiveTool, placeCenteredImage,
   pushHistory, syncHistoryButtons, redraw, refreshBackground, deleteSelectedItem,
-  rotateRect, showToast, uid, openCopyDialog, showImageCrop,
+  rotateRect, showToast, uid, openCopyDialog, showImageCrop, storeAsset,
 }) {
   const tools = document.querySelector("#image-tools");
   const options = document.querySelector("#image-options");
@@ -228,8 +228,10 @@ export function setupImages({
 
   // Page images and signing marks share the same immutable pixels. Copies and
   // history entries only need source keys and their own transform settings.
-  function storeImage(original, transparent = null) {
+  function storeImage(original, transparent = null, file = original) {
     const key = "upload-" + ++assetNumber;
+    storeAsset(key, file);
+    if (transparent) storeAsset("cutout-" + key, transparent);
     assets.set(key, { image: original, ready: Promise.resolve(original) });
     if (transparent) assets.set("cutout-" + key, { image: transparent, ready: Promise.resolve(transparent) });
     return key;
@@ -289,6 +291,7 @@ export function setupImages({
           showToast("No clear background found. Try an image with a plain background.");
           return;
         }
+        storeAsset(cutout, result);
         assets.set(cutout, { image: result, ready: Promise.resolve(result) });
       } finally {
         background.disabled = false;
@@ -399,6 +402,7 @@ export function setupImages({
   function inPlace(item) {
     if (item.imageIndex == null || isOriginal(item) || item.angle) return false;
     const original = catalog.get(item.id);
+    if (!original || item.pageIndex !== original.pageIndex) return false;
     const delta = state.rotations[item.pageIndex] || 0;
     const box = rotateRect(original, delta);
     // An in-place replacement retains PDF clipping and layer order.
@@ -447,7 +451,7 @@ export function setupImages({
     const image = await decode(file);
     if (doc !== state.pdfDoc || (target && !state.items.includes(target))) return;
     const transparent = target?.signMark ? cutoutImage(image) : null;
-    const source = storeImage(image, transparent);
+    const source = storeImage(image, transparent, file);
     if (target) {
       pushHistory();
       markChanged(target);
@@ -553,12 +557,12 @@ export function setupImages({
     if (action === "lock" || action === "lock-position") {
       pushHistory();
       Object.assign(item, transformPatch(item, action));
-      sync();
+      syncHistoryButtons();
     } else if (action === "reset") {
       pushHistory();
       const original = originals().find(it => it.id === item.id);
       state.items[state.items.indexOf(item)] = { ...original, positionLocked: item.positionLocked, freeResize: item.freeResize };
-      refreshBackground(item.pageIndex);
+      refreshBackground(original.pageIndex);
       sync();
       redraw();
     } else if (action === "duplicate") {
@@ -599,6 +603,11 @@ export function setupImages({
   }
 
   return {
+    decode,
+    restoreAsset(key, image) {
+      assets.set(key, { image, ready: Promise.resolve(image) });
+      if (key.startsWith("upload-")) assetNumber = Math.max(assetNumber, Number(key.slice(7)));
+    },
     register, reset, syncCopies, copyId, originals, removals, inPlace, changes, markChanged, isOriginal,
     draw, sync, syncPreview, operations, open, chooseFile, finish,
     isEditable, storeImage, getSources, imageSource, cutoutImage, aspect,
