@@ -2,12 +2,13 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from backend.background import foreground_mask
 from backend.pdf_images import extract_image_png
 from backend.models import CleanPageRequest, EditRequest
 from backend.pdf_service import apply_edits, find_redaction_matches, extract_text_lines, inspect_pdf, render_clean_page_png
@@ -58,6 +59,17 @@ def redaction_matches(file: UploadFile = File(...), query: str = Form(..., min_l
         return {"matches": find_redaction_matches(file.file.read(), query)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/image/foreground")
+def image_foreground(rgb: bytes = Body(media_type="application/octet-stream")) -> Response:
+    try:
+        mask = foreground_mask(rgb)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if mask is None:
+        return Response(status_code=204)
+    return Response(content=mask, media_type="application/octet-stream")
 
 
 @app.post("/api/pdf/image")
