@@ -10,6 +10,8 @@ dependencies = [
     "pymupdf>=1.25.0",
     "pydantic>=2.9.0",
     "fonttools>=4.69.1",
+    "numpy>=1.26",
+    "onnxruntime>=1.18",
 ]
 
 [dependency-groups]
