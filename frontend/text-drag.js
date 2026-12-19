@@ -44,3 +44,28 @@ export function textDragScroll(pointer, view) {
   const distance = Math.max(0, y - view.bottom + edge) - Math.max(0, view.top + edge - y);
   return Math.sign(distance) * Math.min(20, Math.ceil(Math.abs(distance) / 3));
 }
+
+// Keep the font unchanged. When another line would cross the page boundary,
+// stop narrowing at the smallest width that still fits the whole paragraph.
+export function resizeTextBox(box, dx, dy, crop, measure) {
+  const bounds = crop || { x: 0, y: 0, width: 1, height: 1 };
+  const maxWidth = bounds.x + bounds.width - box.x;
+  const maxHeight = bounds.y + bounds.height - box.y;
+  let width = Math.max(0.001, Math.min(maxWidth, box.width + dx));
+  const fits = w => {
+    const metrics = measure(w);
+    return metrics.width <= w && metrics.height <= maxHeight;
+  };
+  if (!fits(width)) {
+    if (!fits(maxWidth)) return null;
+    let low = width, high = maxWidth;
+    for (let i = 0; i < 12; i++) {
+      const mid = (low + high) / 2;
+      if (fits(mid)) high = mid;
+      else low = mid;
+    }
+    width = high;
+  }
+  const height = Math.min(maxHeight, Math.max(box.height + dy, measure(width).height));
+  return { width, height, widthLocked: true };
+}
