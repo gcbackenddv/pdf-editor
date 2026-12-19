@@ -153,13 +153,43 @@ class TextReplaceOp(BaseModel):
     bg_color: str | None = None
 
 
+class WatermarkPlacement(CropBox):
+    page_index: int = Field(ge=0)
+
+
+class WatermarkOp(BaseModel):
+    data_url: str
+    placements: list[WatermarkPlacement] = Field(min_length=1)
+
+
+class NoteOp(BaseModel):
+    page_index: int = Field(ge=0)
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    content: str = Field(min_length=1, max_length=4000)
+    author: str = Field(default="", max_length=100)
+    color: str = "#f59e0b"
+
+
 class TextMarkupOp(BaseModel):
+    content: str = Field(default="", max_length=4000)
+    author: str = Field(default="", max_length=100)
     angle: float = Field(default=0, ge=0, le=360)
     page_index: int = Field(ge=0)
     kind: Literal["highlight", "underline", "strikeout", "squiggly"]
     rects: list[CropBox] = Field(min_length=1)
     color: str = "#ffd54f"
     opacity: float = Field(ge=0.05, le=1.0, default=0.6)
+
+
+class AnnotationChange(BaseModel):
+    page_index: int = Field(ge=0)
+    index: int = Field(ge=0)
+    delete: bool = False
+    content: str = Field(default="", max_length=4000)
+    author: str = Field(default="", max_length=100)
+    color: str = "#f59e0b"
+    opacity: float = Field(ge=0.05, le=1, default=1)
 
 
 class CleanPageRequest(BaseModel):
@@ -171,6 +201,9 @@ class CleanPageRequest(BaseModel):
 
 
 class EditRequest(BaseModel):
+    annotation_changes: list[AnnotationChange] = Field(default_factory=list)
+    watermarks: list[WatermarkOp] = Field(default_factory=list)
+    notes: list[NoteOp] = Field(default_factory=list)
     quality: Literal["low", "medium", "high"] = "high"
     blank_pages: list[BlankPage] = Field(default_factory=list)
     page_order: list[int] | None = None
