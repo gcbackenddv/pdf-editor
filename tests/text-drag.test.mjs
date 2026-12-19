@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { relocateTextBox, textBoxPosition, textDragScroll } from "../frontend/text-drag.js";
+import { resizeTextBox, relocateTextBox, textBoxPosition, textDragScroll } from "../frontend/text-drag.js";
 
 const grab = { x: 10, y: 5, width: 100, height: 20 };
 
@@ -72,4 +72,24 @@ test("images fit inside a cropped destination without distortion or text propert
   const crop = { x: .125, y: .125, width: .5, height: .5 };
   assert.deepEqual(relocateTextBox(image, from, to, crop),
     { x: .125, y: .25, width: .5, height: .125 });
+});
+
+test("resizing reflows lines without changing font sizes and allows extra height", () => {
+  const box = { x: .1, y: .1, width: .5, height: .1, fontSize: 16, runs: [{ fontSize: 12 }] };
+  const measure = width => ({ width: .1, height: width < .4 ? .2 : .1 });
+  assert.deepEqual(resizeTextBox(box, -.25, -.05, null, measure),
+    { width: .25, height: .2, widthLocked: true });
+  assert.equal(resizeTextBox(box, .25, .4, null, measure).height, .5);
+  assert.equal(box.fontSize, 16);
+  assert.equal(box.runs[0].fontSize, 12);
+});
+
+test("resize respects the longest word and available height inside a crop", () => {
+  const box = { x: .25, y: .5, width: .5, height: .125 };
+  const crop = { x: .125, y: .125, width: .625, height: .625 };
+  const measure = width => ({ width: .2, height: width < .35 ? .4 : .2 });
+  const narrow = resizeTextBox(box, -.4, 0, crop, measure);
+  assert.ok(narrow.width >= .35 && narrow.width < .351);
+  assert.equal(resizeTextBox(box, 1, 1, crop, measure).height, .25);
+  assert.equal(resizeTextBox(box, 0, 0, crop, () => ({ width: .6, height: .1 })), null);
 });
