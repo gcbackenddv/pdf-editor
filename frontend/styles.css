@@ -608,7 +608,7 @@ html, body {
 }
 
 .text-layer.interactive:not(.highlighting) span {
-  cursor: var(--hover-cursor, grab);
+  cursor: inherit;
   touch-action: pinch-zoom;
 }
 
