@@ -46,6 +46,9 @@ class TextRun(BaseModel):
 class TextOp(BaseModel):
     auto_width: bool = False
     font_page: int | None = Field(default=None, ge=0)
+    source_box: CropBox | None = None
+    source_scale: float = Field(default=1, gt=0, le=1)
+    rotation_delta: Literal[0, 90, 180, 270] = 0
     baseline_offset: float | None = Field(default=None, ge=0, le=4)
     line_height: float | None = Field(default=None, ge=0.5, le=4)
     alignment: Literal["left", "center", "right", "justify"] = "left"
