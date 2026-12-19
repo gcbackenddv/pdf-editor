@@ -5,6 +5,7 @@ import { textBoxPosition, textDragScroll } from "/text-drag.js?v=1";
 import { setupImageCrop } from "/image-crop.js?v=2";
 import { setupImages } from "/images.js?v=7";
 import { setupSigning } from "/signing.js?v=8";
+import { setupReview, drawNote } from "/review.js?v=1";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -31,7 +32,9 @@ const state = {
   hoveredLineKey: null,
   searchMatches: [], // { pageIndex, x, y, width, height }
   activeSearchIdx: -1,
-  items: [], // text, textReplace, markup, draw, shape, image, redact
+  watermarks: [],
+  annotationChanges: [],
+  items: [], // note, text, textReplace, markup, draw, shape, image, redact
   selectedId: null,
   undoStack: [],
   redoStack: [],
@@ -116,18 +119,21 @@ function blankPages() {
 
 function historySnapshot() {
   return JSON.stringify({
+    watermarks: state.watermarks, annotationChanges: state.annotationChanges,
     items: state.items, imagesReady: state.imagesReady, rotations: state.rotations, crops: state.crops,
     pageOrder: state.pageOrder, deleted: [...state.deleted], blanks: blankPages(), current: currentPageIndex(),
   });
 }
 
 function restoreHistory(snapshot) {
-  const { items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = JSON.parse(snapshot);
+  const { watermarks, annotationChanges, items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = JSON.parse(snapshot);
   setCropSelection(null);
   const layoutChanged = JSON.stringify(crops) !== JSON.stringify(state.crops) ||
     pageOrder.join() !== state.pageOrder.join() ||
     deleted.join() !== [...state.deleted].join() ||
     JSON.stringify(rotations) !== JSON.stringify(state.rotations);
+  state.watermarks = watermarks;
+  state.annotationChanges = annotationChanges;
   state.rotations = rotations;
   state.crops = crops;
   if (layoutChanged) {
@@ -137,6 +143,7 @@ function restoreHistory(snapshot) {
     images.syncCopies();
   }
   state.items = imagesReady ? items : [...images.originals(), ...items];
+  review.restored();
   if (layoutChanged) {
     refreshPageList(current);
   }
@@ -149,6 +156,7 @@ function pushHistory(snapshot = historySnapshot()) {
 }
 
 function syncHistoryButtons() {
+  review.sync();
   syncShapeOptions();
   undoBtn.disabled = state.undoStack.length === 0;
   redoBtn.disabled = state.redoStack.length === 0;
@@ -489,7 +497,7 @@ function toolCursor(icon, fallback = "crosshair") {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 6 6, ${fallback}`;
 }
 
-const toolCursors = { select: "default", pan: "grab", text: "text" };
+const toolCursors = { annotate: "crosshair", select: "default", pan: "grab", text: "text" };
 for (const tool of ["editText", "highlight", "draw", "whiteout", "redact", "crop"]) {
   const icon = toolsBar.querySelector(`[data-tool="${tool}"] svg`);
   toolCursors[tool] = toolCursor(icon, tool === "highlight" || tool === "editText" ? "text" : "crosshair");
@@ -554,6 +562,7 @@ function setActiveTool(tool) {
   if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
   setCropSelection(null);
   state.tool = tool;
+  review.sync();
   document.getElementById("crop-controls").classList.toggle("hidden", tool !== "crop");
   if (!compactLayout.matches) studio.show(tool === "editText" || tool === "text");
   state.hoveredLineKey = null;
@@ -576,13 +585,14 @@ function updateLayerInteractivity(root = pagesContainer) {
   viewportEl.classList.toggle("panning", isPan);
   viewportEl.style.setProperty("--tool-cursor", isPan ? "grab" : toolCursors[state.tool]);
   root.querySelectorAll(".text-layer").forEach((tl) => {
-    tl.classList.toggle("interactive", ["select", "highlight"].includes(state.tool) && !isPan);
-    tl.classList.toggle("highlighting", state.tool === "highlight" && !isPan);
+    const marking = state.tool === "highlight" || review.marking();
+    tl.classList.toggle("interactive", (state.tool === "select" || marking) && !isPan);
+    tl.classList.toggle("highlighting", marking && !isPan);
     tl.parentElement.style.removeProperty("--hover-cursor");
   });
   root.querySelectorAll(".overlay-canvas").forEach((oc) => {
     // Lock touch-action in editText/drawing modes so finger drag moves text instead of scrolling
-    const allowScroll = isPan || state.tool === "select";
+    const allowScroll = isPan || ["select", "watermark", "annotate"].includes(state.tool);
     oc.classList.toggle("allow-touch-scroll", allowScroll);
   });
 }
@@ -620,7 +630,7 @@ const zoomRange = document.getElementById("zoom-range");
 const downloadName = document.getElementById("download-name");
 const signDock = document.getElementById("sign-dock");
 const signTool = toolsBar.querySelector('[data-tool="signature"]');
-const toolPanels = ["sign-dock", "image-tools", "cover-tools", "shape-options"].map(id => {
+const toolPanels = ["watermark-panel", "annotate-panel", "sign-dock", "image-tools", "cover-tools", "shape-options"].map(id => {
   const panel = document.getElementById(id);
   const home = document.createComment(id);
   panel.before(home);
@@ -817,6 +827,7 @@ function trackVisiblePage() {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = null;
     showPageNumber(currentPageIndex());
+    if (state.tool === "watermark" && document.getElementById("wm-pages").value === "current") review.pageChanged();
   });
 }
 viewportEl.addEventListener("scroll", trackVisiblePage, { passive: true });
@@ -860,6 +871,7 @@ backBtn?.addEventListener("click", () => {
   state.pages = [];
   images.reset();
   signing.reset();
+  review.reset();
   copiedTextBox = null;
   studio.sync();
   state.items = [];
@@ -903,6 +915,12 @@ viewportEl.addEventListener("lostpointercapture", e => {
   if (panState?.pointer !== e.pointerId) return;
   panState = null;
   viewportEl.classList.remove("dragging-page");
+});
+
+const review = setupReview({
+  state, uid, visiblePages, sourceIndex, pageViewport, pushHistory, syncHistoryButtons, fontFamilyCss, familyOptions,
+  currentPage: () => visiblePages()[currentPageIndex()], redraw: redrawAllOverlays, setTool: setActiveTool,
+  updateLayers: updateLayerInteractivity, jump: scrollToBox, toast: showToast, rotateRect: rotateCoverRect,
 });
 
 const showImageCrop = setupImageCrop(document.querySelector("#image-crop"));
@@ -1046,6 +1064,8 @@ async function fetchTextBlocks(file) {
     const res = await fetch("/api/pdf/text-blocks", { method: "POST", body: fd });
     if (!res.ok) return;
     const data = await res.json();
+    if (file !== state.file) return;
+    review.register(data.pages);
     const fonts = new Map(Object.entries(data.font_families || {}));
     await Promise.all(Object.entries(data.fonts || {}).map(async ([name, encoded], index) => {
       const alias = "PdfFace" + uid() + index;
@@ -1095,6 +1115,7 @@ async function loadPdfFile(file, requestId) {
   state.pdfDoc?.destroy();
   images.reset();
   signing.reset();
+  review.reset();
   copiedTextBox = null;
   studio.sync();
   state.pdfDoc = doc;
@@ -1149,6 +1170,7 @@ function refreshPageList(focusIndex) {
   renderPages();
   if (focusIndex != null) jumpToPageNumber(focusIndex + 1);
   renderThumbnails(focusIndex);
+  review.pageChanged();
   if (searchInput.value && !searchBar.classList.contains("hidden")) runSearch(searchInput.value, false);
 }
 
@@ -1182,6 +1204,12 @@ document.getElementById("duplicate-page-btn").onclick = () => {
   state.rotations[pageIndex] = state.rotations[from] || 0;
   if (state.crops[from]) state.crops[pageIndex] = { ...state.crops[from] };
   images.syncCopies();
+  for (const mark of state.watermarks) {
+    if (mark.pages?.includes(from)) mark.pages.push(pageIndex);
+  }
+  for (const change of state.annotationChanges.filter(it => it.page_index === from)) {
+    state.annotationChanges.push({ ...change, page_index: pageIndex });
+  }
   for (const item of state.items.filter(it => it.pageIndex === from)) {
     const id = item.imageIndex == null ? uid() : images.copyId(pageIndex, item.imageIndex);
     state.items.push({ ...structuredClone(item), id, pageIndex });
@@ -1210,7 +1238,9 @@ async function rotatePage(origIdx) {
   activeEditorSession?.commit();
   pushHistory();
   for (const item of state.items) {
-    if (item.pageIndex !== origIdx || !["redact", "image"].includes(item.kind)) continue;
+    if (item.pageIndex !== origIdx) continue;
+    if (item.kind === "markup") item.rects = item.rects.map(rect => rotateCoverRect(rect, 90));
+    if (!["redact", "image", "note"].includes(item.kind)) continue;
     Object.assign(item, rotateCoverRect(item, 90));
     if (item.kind === "image") item.rotation = ((item.rotation || 0) + 90) % 360;
   }
@@ -3016,9 +3046,11 @@ function syncTextPreview(canvas, pageIdx, items) {
   const edits = items.filter(it => it.kind === "text" || it.kind === "textReplace");
   const previous = textPreviews.get(canvas);
   const replacements = items.filter(images.inPlace);
-  if (!edits.length && !replacements.length && !previous) return false;
+  const annotationChanges = state.annotationChanges.filter(change => change.page_index === pageIdx);
+  const needsPreview = edits.length || replacements.length || annotationChanges.length;
+  if (!needsPreview && !previous) return false;
   const removed = images.removals(pageIdx);
-  const key = JSON.stringify([edits, removed, replacements]);
+  const key = JSON.stringify([edits, removed, replacements, annotationChanges]);
   if (previous?.key === key) return !!previous.layer;
   if (previous) {
     clearTimeout(previous.timer);
@@ -3026,7 +3058,7 @@ function syncTextPreview(canvas, pageIdx, items) {
     previous.layer?.remove();
     textPreviews.delete(canvas);
   }
-  if ((!edits.length && !replacements.length) || !state.file) return false;
+  if (!needsPreview || !state.file) return false;
 
   const file = state.file;
   const zoom = state.zoom;
@@ -3042,6 +3074,7 @@ function syncTextPreview(canvas, pageIdx, items) {
       const blob = await requestEditedPdf(file, {
         blank_pages: blanks,
         page_order: [pageIdx],
+        annotation_changes: annotationChanges,
         image_changes: await images.changes(replacements, pageIdx),
         ...textOperations(edits),
       }, preview.controller.signal);
@@ -3204,7 +3237,9 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
       ctx.translate(-cx, -cy);
     }
 
-    if (item.kind === "markup") {
+    if (item.kind === "note") {
+      drawNote(ctx, item, w, h);
+    } else if (item.kind === "markup") {
       if (item.markupKind === "highlight") {
         ctx.fillStyle = item.color;
         ctx.globalCompositeOperation = "multiply";
@@ -3230,6 +3265,16 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
             ctx.beginPath();
             ctx.moveTo(r.x * w, (r.y + r.height) * h);
             ctx.lineTo((r.x + r.width) * w, (r.y + r.height) * h);
+            ctx.stroke();
+          } else if (item.markupKind === "squiggly") {
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = Math.max(1, state.zoom);
+            const y = (r.y + r.height) * h;
+            const step = Math.max(2, r.height * h / 8);
+            ctx.beginPath();
+            ctx.moveTo(r.x * w, y);
+            for (let i = 1; i * step < r.width * w; i++) ctx.lineTo(r.x * w + i * step, y - (i % 2) * step);
+            ctx.lineTo((r.x + r.width) * w, y);
             ctx.stroke();
           } else if (item.markupKind === "strikeout") {
             ctx.strokeStyle = item.color;
@@ -3365,7 +3410,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(box.x * w - 4, box.y * h - 4, box.w * w + 8, box.h * h + 8);
-        if (item.kind !== "draw" && item.kind !== "markup") {
+        if (!["note", "draw", "markup"].includes(item.kind)) {
           if (resizeGrip && (state.tool === "select" || state.tool === "editText") && !state.spacePanning) {
             resizeGrip.style.left = Math.min(w, (box.x + box.w) * w + 4) + "px";
             resizeGrip.style.top = Math.min(h, (box.y + box.h) * h + 4) + "px";
@@ -3379,6 +3424,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     }
     ctx.restore();
   }
+  review.drawWatermarks(ctx, pageIdx, w, h);
 }
 
 // Keep the source line breaks. Tight PDF bounds may be narrower than the
@@ -3469,7 +3515,7 @@ function hitTest(pageIdx, nx, ny, canvas) {
 
 function hitResizeHandle(item, nx, ny) {
   // Images use the dedicated corner handle, which respects the aspect lock.
-  if (!item || item.angle || item.kind === "image" || item.kind === "draw" || item.kind === "markup") return false;
+  if (!item || item.kind === "note" || item.angle || item.kind === "image" || item.kind === "draw" || item.kind === "markup") return false;
   const b = getItemBounds(item);
   return Math.abs(nx - (b.x + b.w)) < 0.025 && Math.abs(ny - (b.y + b.h)) < 0.025;
 }
@@ -3927,7 +3973,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   }
 
   textLayerDiv.addEventListener("pointerdown", event => {
-    if (state.tool !== "highlight" || state.spacePanning || !event.isPrimary || event.button !== 0) return;
+    if ((state.tool !== "highlight" && !review.marking()) || state.spacePanning || !event.isPrimary || event.button !== 0) return;
     const anchor = textCaret(event, true);
     if (!anchor) return;
     event.preventDefault();
@@ -3935,7 +3981,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     textHighlight = {
       pointer: event.pointerId, anchor, rafId: 0, latestPoint: null,
       mark: { id: uid(), kind: "markup", markupKind: "highlight", pageIndex: pageIdx,
-        ...highlightDefaults, rects: [] },
+        ...(review.marking() ? review.markup() : highlightDefaults), rects: [] },
     };
   });
   textLayerDiv.addEventListener("pointermove", previewTextHighlight);
@@ -3945,12 +3991,17 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     updateTextHighlight(event);
     const { mark } = textHighlight;
     textHighlight = null;
-    if (state.tool !== "highlight" || !mark.rects.length) {
+    if ((state.tool !== "highlight" && !review.marking()) || !mark.rects.length) {
       drawOverlay(canvas, pageIdx);
       return;
     }
     pushHistory();
     state.items.push(mark);
+    if (review.marking()) {
+      syncHistoryButtons();
+      drawOverlay(canvas, pageIdx);
+      return;
+    }
     state.selectedId = mark.id;
     setActiveTool("select");
     syncHistoryButtons();
@@ -4087,7 +4138,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       beginTextMove(e, nx, ny, hit);
       return;
     }
-    if (hit && (touchId || hit.kind === "image")) {
+    if (hit && (touchId || hit.kind === "image" || hit.kind === "note")) {
       if (images.isOriginal(hit) && !images.picking() && hit !== selectedItem &&
           beginTextMove(e, nx, ny)) return;
       e.preventDefault();
@@ -4137,6 +4188,13 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   canvas.addEventListener("click", (e) => {
     if (suppressNextClick) {
       suppressNextClick = false;
+      return;
+    }
+    if (state.tool === "annotate" && !review.marking() && !state.spacePanning) {
+      const { nx, ny } = normCoords(e);
+      const hit = hitTest(pageIdx, nx, ny, canvas);
+      if (hit?.kind === "note") review.editComment(hit);
+      else review.addNote(pageIdx, nx, ny);
       return;
     }
     if (state.tool !== "editText") return;
@@ -4410,6 +4468,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
 
     if (dragTarget) {
+      if (dragTarget.kind === "note" && !dragStart.moved && event.type === "pointerup") review.editComment(dragTarget);
       wrapper.classList.remove("moving-item");
       dragTarget = null;
       dragMode = null;
@@ -4506,7 +4565,10 @@ function runSearch(query, navigate = true) {
 }
 
 function scrollToSearchMatch(idx) {
-  const m = state.searchMatches[idx];
+  scrollToBox(state.searchMatches[idx]);
+}
+
+function scrollToBox(m) {
   if (!m) return;
   const wrapper = document.querySelector(`.page-wrapper[data-page="${m.pageIndex}"]`);
   if (!wrapper) return;
@@ -4571,7 +4633,7 @@ window.addEventListener("keydown", (e) => {
   if (!state.pdfDoc) return;
   if (e.key === "Escape") {
     if (searchBar.contains(e.target)) searchCloseBtn.click();
-    else if (state.tool === "crop") setActiveTool("select");
+    else if (["crop", "annotate", "watermark"].includes(state.tool)) setActiveTool("select");
     else if (sampleCoverId) stopCoverSampling();
     else if (sidebarEl.classList.contains("open")) closeMobileSidebar();
     else if (!activeEditorSession && !searchBar.classList.contains("hidden")) searchCloseBtn.click();
@@ -4887,6 +4949,7 @@ printBtn.addEventListener("click", () => prepareOutput(true));
 
 function prepareOutput(printing) {
   if (!state.file || exportBtn.disabled) return;
+  if (review.pending()) return showToast("Apply or cancel the watermark preview first.");
   activeEditorSession?.commit();
   closeMobileSidebar();
   const items = state.items.filter(it => it.kind === "redact" && !state.deleted.has(it.pageIndex));
@@ -4944,13 +5007,16 @@ async function exportPdf(coverIds, printing) {
       page_order: state.pageOrder,
       pages,
       ...textOperations(items),
+      ...review.operations(items),
       text_markups: items
         .filter((it) => it.kind === "markup")
         .map((it) => ({
           page_index: it.pageIndex,
           kind: it.markupKind,
+          content: it.content || "",
+          author: it.author || "",
           angle: it.angle || 0,
-          rects: it.rects,
+          rects: it.rects.map(rect => rotateCoverRect(rect, -(state.rotations[it.pageIndex] || 0))),
           color: it.color,
           opacity: it.opacity ?? 0.6,
         })),
