@@ -349,3 +349,46 @@ def test_isolated_edit_leaves_other_page_commands_byte_identical():
         assert "Old" not in saved[0].get_text()
         assert "New" in saved[0].get_text()
         assert "Stay" in saved[0].get_text()
+
+
+@pytest.mark.parametrize("rotation, scale", [(0, 1), (90, 1), (180, 1), (270, 1), (90, .5)])
+def test_duplicate_reuses_only_selected_glyphs_on_another_sheet(rotation, scale):
+    with fitz.open() as original:
+        page = original.new_page(width=320, height=260)
+        page.draw_rect(page.rect, fill=(.4, .8, .6))
+        page.insert_text((30, 50), "first", fontsize=16, color=(.1, .2, .3))
+        # Non-default kerning would be lost by laying out the string again.
+        ref = page.get_contents()[-1]
+        stream = original.xref_stream(ref)
+        original.update_stream(ref, stream.replace(b"6669727374", b"6669> -80 <727374"))
+        page.insert_text((30, 85), "unrelated", fontsize=16)
+        raw = original.tobytes()
+        expected = page.get_texttrace()[0]
+    line = extract_text_lines(raw, group_paragraphs=False)["pages"][0]["lines"][0]
+    edit = dict(line, page_index=1, font_page=0, auto_width=True, x=.25, y=.5,
+                rotation_delta=rotation, source_scale=scale, source_box=line["source_lines"][0])
+    req = EditRequest(texts=[edit], blank_pages=[dict(width=400, height=600)],
+                      pages=[dict(page_index=1, rotate_delta=rotation)], page_order=[1])
+    with fitz.open(stream=apply_edits(raw, req)) as doc:
+        page = doc[0]
+        assert page.get_text().strip() == "first"
+        assert not page.get_drawings()
+        actual, = page.get_texttrace()
+        assert actual["color"] == expected["color"]
+        assert actual["font"] == expected["font"]
+        assert actual["size"] == expected["size"] * scale
+        assert len(actual["chars"]) == len(expected["chars"])
+        for a, b in zip(actual["chars"], expected["chars"]):
+            assert a[:2] == b[:2]
+            point = fitz.Point(a[2]) * page.rotation_matrix
+            assert point.x == pytest.approx(.25 * page.rect.width + (b[2][0] - 30) * scale, abs=.01)
+            assert point.y == pytest.approx(.5 * page.rect.height + (b[2][1] - line["y"] * 260) * scale, abs=.01)
+
+
+def test_duplicate_falls_back_to_editable_runs_when_source_text_changes():
+    raw = _make_pdf("helv")
+    line, = extract_text_lines(raw)["pages"][0]["lines"]
+    copy = dict(line, page_index=0, font_page=0, auto_width=True, y=.6, text="Edited",
+                runs=[dict(line["runs"][0], text="Edited")], source_box=line["source_lines"][0])
+    with fitz.open(stream=apply_edits(raw, EditRequest(texts=[copy]))) as doc:
+        assert doc[0].get_text().splitlines() == ["AB", "Edited"]
