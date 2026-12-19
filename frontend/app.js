@@ -1,10 +1,10 @@
 import { createDraft } from "/draft.js?v=2";
 import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
-import { setupStudio, listStyles, listChoices, backgrounds } from "/studio.js?v=10";
+import { setupStudio, listStyles, listChoices, backgrounds } from "/studio.js?v=12";
 import { reorderedPages, setupPageDrag } from "/page-order.js?v=1";
-import { relocateTextBox, textBoxPosition, textDragScroll } from "/text-drag.js?v=3";
+import { resizeTextBox, relocateTextBox, textBoxPosition, textDragScroll } from "/text-drag.js?v=5";
 import { setupImageCrop } from "/image-crop.js?v=2";
-import { setupImages } from "/images.js?v=9";
+import { setupImages } from "/images.js?v=10";
 import { setupSigning } from "/signing.js?v=8";
 import { setupReview, drawNote } from "/review.js?v=2";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
@@ -514,7 +514,17 @@ function toolCursor(icon, fallback = "crosshair") {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 6 6, ${fallback}`;
 }
 
-const toolCursors = { annotate: "crosshair", select: "default", pan: "grab", text: "text" };
+// The tip of the Select toolbar arrow is at (5, 3) in its 24px viewBox.
+const selectArrow = toolsBar.querySelector('[data-tool="select"] svg').innerHTML;
+const selectSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+    fill="#ed2029" stroke-linejoin="round">
+  <g stroke="white" stroke-width="4">${selectArrow}</g>
+  <g stroke="#bc151e" stroke-width="1">${selectArrow}</g>
+</svg>`;
+const toolCursors = {
+  select: `url("data:image/svg+xml,${encodeURIComponent(selectSvg)}") 5 3, default`,
+  annotate: "crosshair", pan: "grab", text: "text",
+};
 for (const tool of ["editText", "highlight", "draw", "whiteout", "redact", "crop"]) {
   const icon = toolsBar.querySelector(`[data-tool="${tool}"] svg`);
   toolCursors[tool] = toolCursor(icon, tool === "highlight" || tool === "editText" ? "text" : "crosshair");
@@ -621,6 +631,7 @@ let copiedTextBox = null;
 let copiedImage = null;
 const studio = setupStudio({
   compact: compactLayout,
+  alignSelected: alignSelectedText,
   addText: () => toolsBar.querySelector('[data-tool="text"]').click(),
   apply: () => editDoneBtn.click(),
   remove: () => editDeleteBtn.click(),
@@ -2088,7 +2099,9 @@ copyPagesButton.onclick = () => {
 function syncPageTransfer() {
   const item = getSelectedItem();
   if (item || activeEditorSession) state.selectedLine = null;
-  studio.showSelection(isPlacedText(item) || !!state.selectedLine);
+  studio.showSelection(isPlacedText(item) || !!state.selectedLine,
+    isPlacedText(item) ? item.fontSize : state.selectedLine?.line.font_size,
+    isPlacedText(item) ? item.alignment || "left" : state.selectedLine ? "left" : null);
   const canCopyText = activeEditorSession || state.selectedLine || isPlacedText(item);
   const image = images.isEditable(item) && !item.positionLocked;
   const pages = canCopyText || image ? visiblePages() : [];
@@ -2249,6 +2262,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const firstRunWeight = Number(firstRun?.font_weight ?? firstRun?.fontWeight);
   const fmt = {
     width: styleOpts.width,
+    widthLocked: !!styleOpts.widthLocked,
     lineHeight: styleOpts.lineHeight,
     baselineOffset: styleOpts.baselineOffset,
     alignment: styleOpts.alignment || "left",
@@ -2275,9 +2289,9 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   wrap.style.left = normX * 100 + "%";
   wrap.style.top = normY * 100 + "%";
   wrap.style.maxWidth = Math.max(0, 1 - normX) * 100 + "%";
-  const keepMinWidth = styleOpts.width && (styleOpts.widthLocked || fmt.alignment !== "left");
-  wrap.style.width = "fit-content";
-  if (keepMinWidth) wrap.style.minWidth = styleOpts.width * 100 + "%";
+  const fixedWidth = styleOpts.width && (styleOpts.widthLocked || fmt.alignment !== "left");
+  wrap.style.width = fixedWidth ? styleOpts.width * 100 + "%" : "fit-content";
+  if (styleOpts.widthLocked) wrap.style.minHeight = styleOpts.height * 100 + "%";
 
   const editor = document.createElement("div");
   editor.className = "inline-page-textarea";
@@ -2422,7 +2436,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
 
   const alignText = alignment => {
     fmt.alignment = alignment;
-    fmt.width = styleOpts.width || Math.min(0.4, 1 - normX);
+    fmt.width = fmt.width || Math.min(0.4, 1 - normX);
     wrap.style.width = fmt.width * 100 + "%";
     editor.style.minWidth = "0";
     editor.style.width = "100%";
@@ -2761,7 +2775,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     const box = wrap.getBoundingClientRect();
     const page = wrapper.getBoundingClientRect();
     // Allow for subpixel rounding between the browser and PDF text metrics.
-    const autoWidth = styleOpts.addedText && !styleOpts.widthLocked && fmt.alignment === "left";
+    const autoWidth = styleOpts.addedText && !fmt.widthLocked && fmt.alignment === "left";
     const width = autoWidth ? Math.min(box.width + 1, (1 - normX) * page.width) : box.width;
     const format = {
       ...fmt, runs,
@@ -2771,8 +2785,54 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     return { text: plain, format };
   };
 
-  const unchanged = () => editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment
+  let resized = false;
+  const unchanged = () => !resized && editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment
     && fmt.bgColor === (styleOpts.bgColor || null);
+
+  // The inline editor covers the canvas handle. Let the user resize the
+  // untouched PDF paragraph without typing or creating an edit on a tap.
+  if (styleOpts.originalPdfText || styleOpts.itemId) {
+    const handle = document.createElement("div");
+    handle.className = "resize-grip";
+    handle.title = "Resize text box";
+    wrap.append(handle);
+    let drag;
+    handle.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0 || drag) return;
+      event.preventDefault();
+      const { format, text } = readBox();
+      const original = styleOpts.originalPdfText;
+      const start = { ...styleOpts, ...format, kind: styleOpts.addedText ? "text" : "textReplace",
+        pageIndex: pageIdx, x: normX, y: normY, newText: text, text };
+      if (original) Object.assign(start, {
+        origX: normX, origY: normY, origWidth: styleOpts.width, origHeight: styleOpts.height,
+      });
+      drag = { start, page: wrapper.getBoundingClientRect(), id: event.pointerId,
+        x: event.clientX, y: event.clientY };
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", event => {
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 2) return;
+      const patch = resizedText(drag.start, dx / drag.page.width, dy / drag.page.height);
+      if (!patch) {
+        if (!drag.warned) showToast("Move the text higher or widen the box to fit.");
+        drag.warned = true;
+        return;
+      }
+      if (!drag.moved && patch.newText !== drag.start.newText) {
+        renderRunsToEditor(patch.runs);
+        savedRange = null;
+      }
+      drag.moved = resized = true;
+      fmt.widthLocked = true;
+      fmt.width = patch.width;
+      wrap.style.width = patch.width * 100 + "%";
+      wrap.style.minHeight = patch.height * 100 + "%";
+    });
+    handle.addEventListener("lostpointercapture", () => { drag = null; });
+  }
 
   const finish = (commit, snapshot) => {
     if (done) return;
@@ -2797,7 +2857,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     const snapshot = pristine ? { text: initialText, format: originalFormat } : readBox();
     if (!snapshot.text.trim()) return showToast("Enter text first.");
     // A copy is always new text. Never copy a replacement's source removal area.
-    const box = { ...snapshot.format, text: snapshot.text, widthLocked: !!styleOpts.widthLocked,
+    const box = { ...snapshot.format, text: snapshot.text, widthLocked: fmt.widthLocked,
       pageIndex: pageIdx, x: normX, y: normY, fontPage: styleOpts.fontPage };
     if (pristine) {
       box.fitScale = styleOpts.fitScale;
@@ -3044,7 +3104,7 @@ function drawSmoothStroke(ctx, points, w, h, fillColor) {
   ctx.stroke();
 }
 
-function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
+function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback, measureOnly = false) {
   const list = Array.isArray(runs) && runs.length
     ? runs
     : [{
@@ -3068,6 +3128,7 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
   }
 
   let y = startY;
+  let longestWord = 0;
   let line = [];
   let width = 0;
   ctx.textBaseline = "top";
@@ -3080,6 +3141,8 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
     if (fallback.alignment === "right") x += spare;
     let height = (fallback.fontSize || 12) * 1.35 * state.zoom;
     for (const token of line) {
+      height = Math.max(height, token.pxFont);
+      if (measureOnly) continue;
       ctx.font = token.css;
       if (token.bgColor && !fallback.bgColor) {
         ctx.fillStyle = token.bgColor;
@@ -3089,7 +3152,6 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
       ctx.fillText(token.text, x, y);
       if (token.strike) ctx.fillRect(x, y + token.pxFont * .59, token.width, Math.max(1, token.pxFont * .06));
       if (token.underline) ctx.fillRect(x, y + token.pxFont, token.width, Math.max(1, token.pxFont * 0.07));
-      height = Math.max(height, token.pxFont);
       x += token.width;
       if (wrapped && fallback.alignment === "justify" && !token.text.trim()) x += spare / gaps;
     }
@@ -3102,12 +3164,14 @@ function drawRichRuns(ctx, runs, startX, startY, maxWidthPx, fallback) {
     const font = buildCanvasFont(token.fontSize, token.fontFamily, token.bold, token.italic, token.sourceFont || token.source_font, token.fontWeight || token.font_weight, fallback.addedText);
     ctx.font = font.css;
     const advance = ctx.measureText(token.text).width;
+    if (token.text.trim()) longestWord = Math.max(longestWord, advance);
     if (maxWidthPx && line.length && token.text.trim() && width + advance > maxWidthPx) paint(true);
     if (!line.length && !token.text.trim()) continue;
     line.push({ ...token, ...font, width: advance });
     width += advance;
   }
   paint(false);
+  return { width: longestWord, height: y - startY };
 }
 
 function runsByLine(runs) {
@@ -3331,12 +3395,14 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     ctx.restore();
   });
 
+  let hoveredLine;
   if ((state.tool === "editText" || state.selectedLine?.pageIndex === pageIdx) && activeEditorSession?.pageIdx !== pageIdx) {
     const lines = state.textLinesByPage[sourceIndex(pageIdx)] || [];
     lines.forEach((ln, idx) => {
       if (findReplacedItemForLine(pageIdx, ln)) return;
       const key = `${pageIdx}:${idx}`;
       if (state.hoveredLineKey !== key && state.selectedLine?.line !== ln) return;
+      if (state.hoveredLineKey === key) hoveredLine = ln;
       ctx.save();
       ctx.strokeStyle = "#3b82f6";
       ctx.fillStyle = "rgba(59, 130, 246, 0.14)";
@@ -3362,7 +3428,24 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
   }
 
   const resizeGrip = canvas.parentElement.querySelector(".resize-grip");
-  if (resizeGrip) resizeGrip.hidden = true;
+  if (resizeGrip) {
+    const line = state.tool === "editText" && !getSelectedItem() ? hoveredLine :
+      state.selectedLine?.pageIndex === pageIdx && state.selectedLine.line;
+    resizeGrip.hidden = true;
+    resizeGrip.pdfLine = line;
+    if (line && !activeEditorSession && !state.spacePanning) {
+      showTextGrip(line.x + line.width, line.y + line.height);
+      ctx.save();
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect((line.x + line.width) * w - 1, (line.y + line.height) * h - 1, 9, 9);
+      ctx.restore();
+    }
+  }
+  function showTextGrip(x, y) {
+    resizeGrip.style.left = Math.min(w, x * w + 4) + "px";
+    resizeGrip.style.top = Math.min(h, y * h + 4) + "px";
+    resizeGrip.hidden = false;
+  }
   const frame = canvas.parentElement.querySelector(".shape-selection");
   const selected = selectedPaintItem();
   if (images.isEditable(selected) && selected.pageIndex === pageIdx) {
@@ -3619,9 +3702,7 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
         ctx.strokeRect(box.x * w - 4, box.y * h - 4, box.w * w + 8, box.h * h + 8);
         if (!["note", "draw", "markup"].includes(item.kind)) {
           if (resizeGrip && (state.tool === "select" || state.tool === "editText") && !state.spacePanning) {
-            resizeGrip.style.left = Math.min(w, (box.x + box.w) * w + 4) + "px";
-            resizeGrip.style.top = Math.min(h, (box.y + box.h) * h + 4) + "px";
-            resizeGrip.hidden = false;
+            showTextGrip(box.x + box.w, box.y + box.h);
           }
           ctx.setLineDash([]);
           ctx.fillStyle = "#38bdf8";
@@ -3727,22 +3808,60 @@ function hitResizeHandle(item, nx, ny) {
   return Math.abs(nx - (b.x + b.w)) < 0.025 && Math.abs(ny - (b.y + b.h)) < 0.025;
 }
 
-function resizeSnapshot(item) {
-  return {
-    x: item.x,
-    y: item.y,
-    width: item.width,
-    height: item.height,
-  };
+// PDF extraction inserts a newline for each printed line. Allow those breaks
+// to flow again, but keep explicit returns in typed text and separate list items.
+function reflowRuns(item) {
+  const runs = item.runs || [];
+  const source = item.kind === "textReplace" ? originalParagraph(item.pageIndex, {
+    x: item.origX, y: item.origY, width: item.origWidth, height: item.origHeight,
+  }) : null;
+  const lines = (item.newText ?? item.text ?? "").split("\n");
+  if (item.widthLocked || lines.length < 2 ||
+      (source?.source_lines?.length !== lines.length && item.lineLayout?.length !== lines.length)) return runs;
+  let index = 0;
+  return runs.map(run => ({ ...run, text: run.text.replace(/\n/g, () => {
+    const before = lines[index++], after = lines[index];
+    if (!before?.trim() || !after?.trim() || LIST_PREFIX_RE.test(after) || /^[-–—]\s/.test(after)) return "\n";
+    return /[\s-]$/.test(before) || /^\s/.test(after) ? "" : " ";
+  }) }));
 }
 
-function resizeTextItem(item, start, dx, dy) {
-  if (dx) delete item.fitScale;
-  const width = start.width || 0.03;
-  const height = start.height || 0.02;
-  if (dx) item.widthLocked = true;
-  item.width = Math.max(Math.min(width, 0.01), Math.min(width + dx, Math.max(width, 1 - start.x)));
-  item.height = Math.max(Math.min(height, 0.01), Math.min(height + dy, Math.max(height, 1 - start.y)));
+const textMeasureContext = document.createElement("canvas").getContext("2d");
+
+function resizedText(start, dx, dy) {
+  const page = pageViewport(start.pageIndex, state.zoom);
+  const runs = reflowRuns(start);
+  const fallback = { ...start, addedText: start.kind === "text", text: start.newText ?? start.text };
+  const bounds = resizeTextBox(start, dx, dy, state.crops[start.pageIndex], width => {
+    const metrics = drawRichRuns(textMeasureContext, runs, 0, 0, width * page.width, fallback, true);
+    return { width: (metrics.width + 2) / page.width, height: (metrics.height + 2) / page.height };
+  });
+  if (!bounds) return null;
+  const patch = { ...bounds, runs, lineLayout: undefined, fitScale: undefined };
+  if (runs.length) patch[start.kind === "text" ? "text" : "newText"] = runs.map(run => run.text).join("");
+  return patch;
+}
+
+function alignSelectedText(alignment) {
+  const selected = state.selectedLine;
+  const canvas = selected && pagesContainer.querySelector(`.page-wrapper[data-page="${selected.pageIndex}"] .overlay-canvas`);
+  const item = canvas ? movablePdfText(canvas, selected.pageIndex, selected.line) : getSelectedItem();
+  if (!isPlacedText(item)) return false;
+  if ((item.alignment || "left") === alignment) return true;
+  const next = resizedText(item, 0, 0);
+  if (!next) {
+    showToast("Move the text higher or widen the box to fit.");
+    return true;
+  }
+  pushHistory();
+  Object.assign(item, next, { alignment });
+  if (canvas) {
+    state.items.push(item);
+    state.selectedId = item.id;
+    refreshCleanPageBackground(item.pageIndex);
+  }
+  redrawAllOverlays();
+  return true;
 }
 
 function findExistingTextLine(pageIdx, nx, ny, touchPad = 0) {
@@ -3856,7 +3975,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
             origHeight: ln.height,
             x: ln.x,
             y: ln.y,
-            width: fmt.width,
+            width: fmt.width, widthLocked: fmt.widthLocked,
             height: fmt.height,
             newText: val,
             alignment: fmt.alignment,
@@ -3978,15 +4097,18 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
 
   let resize = null;
   const startResize = (event) => {
-    const item = getSelectedItem();
+    if (!event.isPrimary || event.button !== 0) return;
+    const line = event.currentTarget.pdfLine;
+    const item = line ? movablePdfText(canvas, pageIdx, line) : getSelectedItem();
+    if (line) item.width = line.width;
     if (!item || resize || !["select", "editText"].includes(state.tool) || state.spacePanning) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     const rect = canvas.getBoundingClientRect();
-    resize = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    resize = { item, line, pointer: event.pointerId, x: event.clientX, y: event.clientY,
       width: item.width, height: item.height, pageWidth: rect.width, pageHeight: rect.height,
-      start: item.kind === "text" || item.kind === "textReplace" ? resizeSnapshot(item) : null,
+      start: item.kind === "text" || item.kind === "textReplace" ? { ...item } : null,
       changed: false };
     if (item.kind === "draw") {
       resize.points = item.points;
@@ -4000,9 +4122,22 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     const px = event.clientX - resize.x, py = event.clientY - resize.y;
     const dx = (px * Math.cos(rad) - py * Math.sin(rad)) / pageWidth;
     const dy = (px * Math.sin(rad) + py * Math.cos(rad)) / pageHeight;
+    if (!resize.changed && !dx && !dy) return;
+    const textPatch = resize.start && resizedText(resize.start, dx, dy);
+    if (resize.start && !textPatch) {
+      if (!resize.warned) showToast("Move the text higher or widen the box to fit.");
+      resize.warned = true;
+      return;
+    }
     if (!resize.changed) {
-      if (!dx && !dy) return;
       pushHistory();
+      if (resize.line) {
+        state.items.push(item);
+        state.selectedId = item.id;
+        state.hoveredLineKey = null;
+        syncHistoryButtons();
+        refreshCleanPageBackground(pageIdx);
+      }
       images.markChanged(item);
       resize.changed = true;
     }
@@ -4015,8 +4150,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       return;
     }
     const bounds = getItemBounds(item);
-    if (resize.start) {
-      resizeTextItem(item, resize.start, dx, dy);
+    if (textPatch) {
+      Object.assign(item, textPatch);
       drawOverlay(canvas, pageIdx);
       return;
     }
@@ -4386,7 +4521,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
         originNy: ny,
         resize: dragMode === "resize" &&
           (dragTarget.kind === "text" || dragTarget.kind === "textReplace")
-          ? resizeSnapshot(dragTarget)
+          ? { ...dragTarget }
           : null,
       };
       pushHistory();
@@ -4447,7 +4582,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
           origHeight: ln.height,
           x: ln.x,
           y: ln.y,
-          width: fmt.width,
+          width: fmt.width, widthLocked: fmt.widthLocked,
           height: fmt.height,
           newText: val,
           alignment: fmt.alignment,
@@ -4560,6 +4695,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   }, { signal });
 
   wrapper.addEventListener("pointermove", (e) => {
+    if (resize || e.target.closest(".resize-grip")) return;
     if (state.spacePanning || state.tool === "pan") return;
     const { nx, ny } = normCoords(e);
 
@@ -4609,12 +4745,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       if (dragMode !== "resize") wrapper.classList.add("moving-item");
       if (dragMode === "resize") {
         if (dragStart.resize) {
-          resizeTextItem(
-            dragTarget,
-            dragStart.resize,
-            nx - dragStart.originNx,
-            ny - dragStart.originNy,
-          );
+          Object.assign(dragTarget, resizedText(dragStart.resize,
+            nx - dragStart.originNx, ny - dragStart.originNy));
         } else {
           dragTarget.width = Math.max(0.03, (dragTarget.width || 0.2) + dx);
           dragTarget.height = Math.max(0.02, (dragTarget.height || 0.05) + dy);
