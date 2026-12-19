@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { textBoxPosition, textDragScroll } from "../frontend/text-drag.js";
+import { relocateTextBox, textBoxPosition, textDragScroll } from "../frontend/text-drag.js";
 
 const grab = { x: 10, y: 5, width: 100, height: 20 };
 
@@ -34,4 +34,42 @@ test("drag scrolling follows the vertical viewport edges and stops outside the w
   assert.ok(speed(200, 640) > 0);
   assert.equal(speed(200, 350), 0);
   assert.equal(speed(400, 640), 0);
+});
+
+test("moving by page number keeps the physical size and respects the destination crop", () => {
+  const from = { width: 400, height: 800 };
+  const to = { width: 800, height: 400 };
+  const box = { x: .5, y: .25, width: .25, height: .125 };
+  const moved = relocateTextBox(box, from, to);
+  assert.deepEqual(moved, { x: .5, y: .25, width: .125, height: .25 });
+  assert.deepEqual(relocateTextBox(moved, to, from), box);
+  const crop = { x: 0, y: .5, width: .5, height: .5 };
+  assert.deepEqual(relocateTextBox(box, from, to, crop), { ...moved, x: .375, y: .5 });
+});
+
+test("a narrow page fits the full copy proportionally and restores it on return", () => {
+  const sheet = { width: 600, height: 800 };
+  const small = { width: 240, height: 400 };
+  const box = { x: .1, y: .25, width: .8, height: .125, fontSize: 16,
+    runs: [{ text: "Heading", fontSize: 20, bold: true, color: "#ff0000" }],
+    lineLayout: [{ dx: 10, dy: 4, height: 30, baseline: .9 }] };
+  const moved = relocateTextBox(box, sheet, small);
+  assert.equal(moved.width, 1);
+  assert.equal(moved.height, .125);
+  assert.equal(moved.fontSize, 8);
+  assert.equal(moved.runs[0].fontSize, 10);
+  assert.equal(moved.lineLayout[0].dx, 5);
+  const restored = relocateTextBox(moved, small, sheet);
+  assert.equal(restored.width, .8);
+  assert.deepEqual(restored.runs, box.runs);
+  assert.deepEqual(restored.lineLayout, box.lineLayout);
+});
+
+test("images fit inside a cropped destination without distortion or text properties", () => {
+  const image = { kind: "image", x: .75, y: .25, width: .5, height: .25 };
+  const from = { width: 800, height: 800 };
+  const to = { width: 400, height: 800 };
+  const crop = { x: .125, y: .125, width: .5, height: .5 };
+  assert.deepEqual(relocateTextBox(image, from, to, crop),
+    { x: .125, y: .25, width: .5, height: .125 });
 });
