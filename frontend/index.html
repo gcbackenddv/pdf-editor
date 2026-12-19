@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
   <title>PDF Editor</title>
   <link rel="stylesheet" href="/styles.css?v=60" />
-  <link rel="stylesheet" href="/studio.css?v=13" />
+  <link rel="stylesheet" href="/studio.css?v=18" />
   <link rel="stylesheet" href="/review.css?v=1" />
 </head>
 <body>
@@ -35,6 +35,10 @@
         <button id="undo-btn" class="icon-btn" title="Undo" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg></button>
         <button id="redo-btn" class="icon-btn" title="Redo" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg></button>
         <button id="delete-item-btn" class="icon-btn hidden" title="Delete Selected" disabled>🗑</button>
+        <button id="upload-new-pdf" class="icon-btn" title="Upload new PDF" aria-label="Upload new PDF">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          <span>Upload new PDF</span>
+        </button>
         <button id="search-toggle-btn" class="icon-btn" title="Search PDF" aria-label="Search PDF" aria-expanded="false" aria-controls="search-bar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg></button>
 
       </div>
@@ -102,6 +106,12 @@
 
         <div id="pages-container" class="pages-container"></div>
       </main>
+      <form id="move-text" hidden>
+        <label for="move-text-page">Move text to page</label>
+        <input id="move-text-page" type="number" inputmode="numeric" min="1" required />
+        <span id="move-text-total"></span>
+        <button type="submit">Move</button>
+      </form>
       </div>
       <div id="inspector" class="hidden">
         <section id="search-bar" role="search" aria-label="Search PDF" class="search-bar hidden">
@@ -177,6 +187,7 @@
             <button id="type-duplicate" title="Duplicate text box"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="14" height="14" rx="2"/><path d="M14 3H5a2 2 0 0 0-2 2v9m8 0h6m-3-3v6"/></svg>Duplicate</button>
             <button id="type-remove" title="Delete text" aria-label="Delete text"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
           </div>
+          <button id="type-copy-pages" hidden>Copy to pages</button>
           <button id="type-paste" hidden><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6m-6 4h4"/></svg>Paste text box</button>
         </div>
         <div class="studio-footer"><button id="type-apply" class="inspector-done"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg><span>Done</span></button></div>
@@ -721,8 +732,29 @@
     <div class="sig-footer"><p id="sig-font-error" role="alert" hidden>Could not load this font. Try again or choose another style.</p><button id="sig-use-btn">Done</button></div>
   </dialog>
 
+  <dialog id="replace-pdf" aria-labelledby="replace-title" aria-describedby="replace-message replace-filename">
+    <form method="dialog">
+      <button class="replace-close" value="cancel" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+      </button>
+      <div class="replace-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 4h.01"/></svg>
+      </div>
+      <h2 id="replace-title">Open a new PDF?</h2>
+      <p id="replace-message">Opening this file will clear your current draft and undo history. Export your work first to keep a copy.</p>
+      <div class="replace-file">
+        <svg width="22" height="26" viewBox="0 0 56 64" aria-hidden="true"><use href="#pdf-mark"/></svg>
+        <bdi id="replace-filename"></bdi>
+      </div>
+      <div class="replace-actions">
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="open">Open PDF</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=83"></script>
+  <script type="module" src="/app.js?v=93"></script>
 </body>
 </html>
