@@ -783,3 +783,54 @@ def test_crop_uses_displayed_coordinates_on_pre_cropped_page(rotation, delta, ex
     with fitz.open(stream=result.content) as saved:
         assert tuple(saved[0].cropbox) == pytest.approx(expected)
         assert saved[0].rotation == (rotation + delta) % 360
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_watermark_uses_final_crop_and_rotation_and_preserves_text(rotation):
+    operations = {
+        "page_order": [1, 0],
+        "pages": [{"page_index": 0, "rotate_delta": rotation,
+                   "crop": {"x": .1, "y": .05, "width": .8, "height": .9}}],
+        "watermarks": [{"data_url": TINY_PNG_DATA_URL, "placements": [
+            {"page_index": 0, "x": x, "y": .3, "width": .2, "height": .1}
+            for x in (.1, .5)
+        ]}],
+    }
+    response = client.post("/api/pdf/apply", files={"file": ("sample.pdf", make_sample_pdf())},
+                           data={"operations": json.dumps(operations)})
+    assert response.status_code == 200, response.text[:200]
+    with fitz.open(stream=response.content, filetype="pdf") as doc:
+        assert len(doc) == 2 and not doc[0].get_images()
+        page = doc[1]
+        assert page.rotation == rotation and "SECRET_TOKEN_123" in page.get_text()
+        placements = page.get_image_info(xrefs=True)
+        assert len(placements) == 2 and placements[0]["xref"] == placements[1]["xref"]
+        for img, x in zip(placements, (.1, .5)):
+            displayed = fitz.Rect(img["bbox"]) * page.rotation_matrix
+            w, h = page.rect.width, page.rect.height
+            assert tuple(displayed) == pytest.approx((w*x, h*.3, w*(x+.2), h*.4), abs=.01)
+
+
+def test_notes_and_markups_reopen_edit_and_delete_on_duplicate():
+    from backend.models import EditRequest
+    from backend.pdf_service import apply_edits, extract_text_lines
+
+    raw = make_sample_pdf()
+    note = dict(page_index=0, x=.4, y=.5, content="পরীক্ষা", author="Alex", color="#ed2029")
+    marks = [dict(page_index=0, kind=kind, rects=[dict(x=.1, y=.15, width=.35, height=.04)],
+                  content="Review", author="Alex", opacity=.65)
+             for kind in ("highlight", "underline", "strikeout", "squiggly")]
+    saved = apply_edits(raw, EditRequest(notes=[note], text_markups=marks))
+    entries = extract_text_lines(saved)["pages"][0]["annotations"]
+    assert [entry["kind"] for entry in entries] == ["highlight", "underline", "strikeout", "squiggly", "text"]
+    assert entries[-1]["content"] == "পরীক্ষা" and entries[-1]["color"] == "#ed2029"
+    assert all(entry["author"] == "Alex" for entry in entries)
+    edits = [dict(page_index=3, index=0, delete=True),
+             dict(page_index=3, index=4, content="Revised", author="Sam", color="#2563eb")]
+    revised = apply_edits(saved, EditRequest(blank_pages=[dict(source_page=0, width=400, height=600)],
+                                             annotation_changes=edits, page_order=[3, 0]))
+    copy, original = extract_text_lines(revised)["pages"]
+    assert len(copy["annotations"]) == 4
+    assert copy["annotations"][-1]["content"] == "Revised"
+    assert copy["annotations"][-1]["author"] == "Sam"
+    assert original["annotations"] == entries
