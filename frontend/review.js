@@ -65,7 +65,7 @@ function makeStamp(mark, image, family) {
   return canvas;
 }
 
-export function setupReview({ state, uid, visiblePages, sourceIndex, currentPage, pageViewport, pushHistory,
+export function setupReview({ storeAsset, state, uid, visiblePages, sourceIndex, currentPage, pageViewport, pushHistory,
   syncHistoryButtons, redraw, setTool, updateLayers, jump, toast, fontFamilyCss, familyOptions, rotateRect }) {
   const el = id => document.getElementById(id);
   const wm = el("watermark-panel"), panel = el("annotate-panel"), form = el("wm-form");
@@ -195,6 +195,7 @@ export function setupReview({ state, uid, visiblePages, sourceIndex, currentPage
       if (doc !== state.pdfDoc || form.hidden) return;
       imageKey = uid();
       assets.set(imageKey, image);
+      storeAsset("wm-" + imageKey, file);
       el("wm-logo").src = url;
       refreshDraft();
     } catch {
@@ -227,6 +228,7 @@ export function setupReview({ state, uid, visiblePages, sourceIndex, currentPage
     const index = state.watermarks.findIndex(m => m.id === editing);
     const mark = { ...draft, id: uid() };
     stamps.set(mark.id, preview);
+    storeAsset("stamp-" + mark.id, preview);
     pushHistory();
     if (index < 0) state.watermarks.push(mark);
     else state.watermarks[index] = mark;
@@ -431,6 +433,18 @@ export function setupReview({ state, uid, visiblePages, sourceIndex, currentPage
   reset();
   return {
     reset, sync, operations, drawWatermarks, addNote, editComment,
+    restoreAsset(key, image, blob) {
+      if (key.startsWith("wm-")) {
+        image.src = URL.createObjectURL(blob);
+        assets.set(key.slice(3), image);
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext("2d").drawImage(image, 0, 0);
+      stamps.set(key.slice(6), canvas);
+    },
     register(pages) {
       for (const page of pages) originals.set(page.page_index, page.annotations || []);
       if (state.tool === "annotate") listComments();
