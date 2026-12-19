@@ -266,6 +266,45 @@ def _source_geometry(item, page_rect):
                 baseline_offset=offset)
 
 
+_REVIEW_TYPES = (fitz.PDF_ANNOT_TEXT, fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_UNDERLINE,
+                 fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY)
+
+
+def _review_annotations(page):
+    result = []
+    for index, annot in enumerate(page.annots(types=_REVIEW_TYPES)):
+        rect = (annot.rect * page.rotation_matrix) & page.rect
+        if rect.is_empty:
+            continue
+        color = annot.colors.get("stroke") or ()
+        if len(color) != 3:
+            color = (1, .75, .15)
+        result.append(dict(index=index, kind=annot.type[1].lower(),
+                           author=annot.info.get("title", ""), content=annot.info.get("content", ""),
+                           color="#" + "".join(f"{round(c * 255):02x}" for c in color),
+                           opacity=annot.opacity if annot.opacity >= 0 else 1,
+                           x=rect.x0 / page.rect.width, y=rect.y0 / page.rect.height,
+                           width=rect.width / page.rect.width, height=rect.height / page.rect.height))
+    return result
+
+
+def _change_annotations(page, changes):
+    # Index the original list once, as deleting an annotation shifts later entries.
+    # Full page copies keep this order but have their own PDF object numbers.
+    annotations = list(page.annots(types=_REVIEW_TYPES))
+    for change in changes:
+        if change.index >= len(annotations):
+            raise ValueError("Annotation not found on this page.")
+        annot = annotations[change.index]
+        if change.delete:
+            page.delete_annot(annot)
+        else:
+            annot.set_info(content=change.content, title=change.author)
+            annot.set_colors(stroke=hex_to_rgb(change.color))
+            annot.set_opacity(change.opacity)
+            annot.update()
+
+
 def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
     """Extract per-page text paragraphs (smartly grouped from PyMuPDF blocks) with normalized 0..1 boxes."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -431,7 +470,8 @@ def extract_text_lines(pdf_bytes: bytes, group_paragraphs: bool = True) -> dict:
                         }
                     )
 
-            pages_out.append({"page_index": idx, "lines": paragraphs_out, "images": image_placements(page)})
+            pages_out.append({"page_index": idx, "lines": paragraphs_out, "images": image_placements(page),
+                              "annotations": _review_annotations(page)})
         return {"pages": pages_out, "fonts": fonts, "font_weights": font_weights, "font_families": face_families, "font_aliases": source_aliases}
     finally:
         doc.close()
@@ -757,7 +797,8 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
         if req.quality == "high" and (
             req.page_order is None or req.page_order == list(range(page_count))
         ) and not any(
-            (req.blank_pages, req.pages, req.texts, req.text_replacements, req.text_markups, req.draws,
+            (req.annotation_changes, req.watermarks, req.notes, req.blank_pages, req.pages,
+             req.texts, req.text_replacements, req.text_markups, req.draws,
              req.shapes, req.images, req.image_changes, req.redactions)
         ):
             return pdf_bytes
@@ -772,6 +813,13 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             else:
                 raise ValueError("Invalid source page for duplicate.")
         page_count = len(doc)
+
+        review_changes = {}
+        for change in req.annotation_changes:
+            if change.page_index < page_count:
+                review_changes.setdefault(change.page_index, []).append(change)
+        for index, edits in review_changes.items():
+            _change_annotations(doc[index], edits)
 
         changes: dict[int, dict[int, bytes | None]] = {}
         for change in req.image_changes:
@@ -930,6 +978,19 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 annot = page.add_squiggly_annot(quads)
             annot.set_colors(stroke=rgb)
             annot.set_opacity(m.opacity)
+            if m.content or m.author:
+                annot.set_info(content=m.content, title=m.author)
+            annot.update()
+
+        for note in req.notes:
+            if note.page_index >= page_count:
+                continue
+            page = doc[note.page_index]
+            center = fitz.Point(note.x * page.rect.width, note.y * page.rect.height) * page.derotation_matrix
+            annot = page.add_text_annot(center - (10, 10), note.content, icon="Comment")
+            annot.set_info(title=note.author)
+            annot.set_colors(stroke=hex_to_rgb(note.color))
+            annot.set_flags(annot.flags | fitz.PDF_ANNOT_IS_PRINT)
             annot.update()
 
         # 3. Freehand Draws & Highlights
@@ -1120,6 +1181,28 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 rect = visible * page.derotation_matrix
                 rect += (box.x0, box.y0, box.x0, box.y0)
                 page.set_cropbox(rect & box)
+
+        # Placements use the final visible page. Reuse the same transparent
+        # stamp across tiles and pages without flattening the document.
+        for mark in req.watermarks:
+            data = decode_data_url(mark.data_url)
+            xref = 0
+            for index, positions in groupby(mark.placements, key=lambda pos: pos.page_index):
+                if index >= page_count or index in deleted_indices:
+                    continue
+                page = doc[index]
+                rotation = page.rotation
+                boxes = [(_to_pdf_rect(page, p.x, p.y, p.width, p.height) & page.rect)
+                         * page.derotation_matrix for p in positions]
+                # Insert in unrotated space so MuPDF accounts for the crop offset.
+                if rotation:
+                    page.set_rotation(0)
+                for box in boxes:
+                    if not box.is_empty:
+                        xref = page.insert_image(box, xref=xref, stream=None if xref else data,
+                                                 rotate=rotation, keep_proportion=False)
+                if rotation:
+                    page.set_rotation(rotation)
 
         # 7. Page Reorder & Deletion
         if req.page_order is not None:
