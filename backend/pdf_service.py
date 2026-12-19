@@ -13,7 +13,7 @@ from backend.editor_fonts import CUSTOM_FAMILIES, EDITOR_FAMILIES, editor_face
 from backend.models import EditRequest, TextOp, TextRun
 from backend.script_fonts import FONT_DIR, remove_redacted_tags, script_runs, tag_form
 from backend.unicode_recovery import text_blocks
-from backend.text_streams import remove_isolated_text
+from backend.text_streams import isolated_line, line_objects, remove_isolated_text
 from backend.pdf_images import change_images, image_placements
 from backend.type3_fonts import outline_faces
 
@@ -789,10 +789,45 @@ def _insert_image(page, img):
             page.show_pdf_page(target, source, rotate=-img.angle)
 
 
+def _place_text_copy(page, edit, source, lines, copies):
+    """Reuse a verified text object without reshaping its glyphs or copying the background."""
+    index, box = edit.font_page, edit.source_box
+    key = (index, box.x, box.y, box.width, box.height, edit.text)
+    if key not in copies:
+        original = source[index]
+        rect = _to_pdf_rect(original, box.x, box.y, box.width, box.height)
+        if index not in lines:
+            traces = original.get_texttrace()
+            lines[index] = line_objects(original), traces
+        copies[key] = isolated_line(source, index, rect, *lines[index], edit.text)
+    number = copies[key]
+    if number is None:
+        return False
+
+    size = source[number].rect * fitz.Matrix(edit.source_scale, edit.source_scale)
+    rotation = page.rotation
+    angle = (rotation + edit.rotation_delta) % 360
+    try:
+        if angle != rotation:
+            page.set_rotation(angle)
+        x = edit.x * page.rect.width - box.x * size.width
+        y = edit.y * page.rect.height - box.y * size.height
+        target = fitz.Rect(x, y, x + size.width, y + size.height) * page.derotation_matrix
+        if angle:
+            page.set_rotation(0)
+        page.show_pdf_page(target, source, number, rotate=angle)
+    finally:
+        if page.rotation != rotation:
+            page.set_rotation(rotation)
+    return True
+
+
 def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    copy_source = None
     try:
         page_count = len(doc)
+        original_count = page_count
 
         if req.quality == "high" and (
             req.page_order is None or req.page_order == list(range(page_count))
@@ -1091,10 +1126,17 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                 _insert_image(doc[img.page_index], img)
 
         # 5. Text Annotations
+        source_lines, copies = {}, {}
         for t in req.texts:
             if not (0 <= t.page_index < page_count) or (not t.text.strip() and not t.runs):
                 continue
             page = doc[t.page_index]
+            if (t.source_box and t.font_page is not None and t.font_page < original_count
+                    and t.auto_width and t.alignment == "left" and not t.bg_color and t.opacity == 1):
+                if copy_source is None:
+                    copy_source = fitz.open(stream=pdf_bytes, filetype="pdf")
+                if _place_text_copy(page, t, copy_source, source_lines, copies):
+                    continue
             rect = _to_pdf_rect(page, t.x, t.y, t.width, t.height)
             color = hex_to_rgb(t.color)
             # Expand height if text needs more vertical space so it doesn't clip
@@ -1226,4 +1268,6 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                                quality=jpeg_quality, bitonal=False)
         return doc.tobytes(garbage=3, deflate=True)
     finally:
+        if copy_source is not None:
+            copy_source.close()
         doc.close()
