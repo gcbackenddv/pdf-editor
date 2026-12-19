@@ -932,11 +932,14 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
             rect = fitz.Rect(
                 x0,
                 y0,
-                min(pw, x0 + rep.width * pw + 2),
-                min(ph - 8, max(y0 + rep.height * ph, y0 + rep.font_size * 3.0)),
+                min(pw, x0 + rep.width * pw + (2 if rep.auto_width else 0)),
+                min(ph, y0 + rep.height * ph),
             )
             if rep.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(rep.bg_color))
+            # Plain insert_textbox needs extra descender space, independent of the fill.
+            if not rep.runs:
+                rect.y1 = max(rect.y1, y0 + rep.font_size * 3.0)
             if not rep.runs and (rep.font_family in CUSTOM_FAMILIES or not rep.new_text.isascii()):
                 run = TextRun.model_validate({**rep.model_dump(), "text": rep.new_text})
                 rep = rep.model_copy(update={"runs": [run]})
@@ -1139,10 +1142,10 @@ def apply_edits(pdf_bytes: bytes, req: EditRequest) -> bytes:
                     continue
             rect = _to_pdf_rect(page, t.x, t.y, t.width, t.height)
             color = hex_to_rgb(t.color)
-            # Expand height if text needs more vertical space so it doesn't clip
-            rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
             if t.bg_color:
                 page.draw_rect(rect, color=None, fill=hex_to_rgb(t.bg_color), fill_opacity=t.opacity)
+            if not t.runs:
+                rect.y1 = max(rect.y1, rect.y0 + t.font_size * 2.0)
             # Match the inline editor's fit-content box. A measured browser
             # width can be slightly narrower than the same line in MuPDF.
             if t.auto_width and t.alignment == "left":
