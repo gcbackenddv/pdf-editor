@@ -1,10 +1,35 @@
 // Keep the grab point and size in screen pixels throughout one drag. Page
 // coordinates are fractions of the full page, including any cropped margins.
-export function textBoxPosition(grab, pointer, page, crop = { x: 0, y: 0, width: 1, height: 1 }) {
-  const width = Math.min(crop.width, grab.width / page.width);
-  const height = Math.min(crop.height, grab.height / page.height);
+export function textBoxPosition(grab, pointer, page, crop) {
   const x = (pointer.clientX - page.left - grab.x) / page.width;
   const y = (pointer.clientY - page.top - grab.y) / page.height;
+  return fitToCrop(x, y, grab.width / page.width, grab.height / page.height, crop);
+}
+
+// Keep the physical size unless the entire box cannot fit the visible sheet.
+// Remember the fit factor so returning to a larger page restores the original.
+export function relocateTextBox(box, from, page, crop) {
+  const previous = box.fitScale || 1;
+  const w = box.width * from.width / page.width / previous;
+  const h = box.height * from.height / page.height / previous;
+  const fit = Math.min(1, (crop?.width ?? 1) / w, (crop?.height ?? 1) / h);
+  const position = fitToCrop(box.x, box.y, w * fit, h * fit, crop);
+  if (box.kind === "image") return position;
+  if (Math.abs(fit - previous) < 1e-8) return position;
+  const factor = fit / previous;
+  const resize = size => Math.max(1.01, Math.min(200, size * factor));
+  return {
+    ...position, fitScale: fit, fontSize: resize(box.fontSize),
+    runs: box.runs.map(run => ({ ...run, fontSize: resize(run.fontSize) })),
+    lineLayout: box.lineLayout?.map(line => ({
+      ...line, dx: line.dx * factor, dy: line.dy * factor, height: line.height * factor,
+    })),
+  };
+}
+
+function fitToCrop(x, y, w, h, crop = { x: 0, y: 0, width: 1, height: 1 }) {
+  const width = Math.min(crop.width, w);
+  const height = Math.min(crop.height, h);
   return {
     x: Math.max(crop.x, Math.min(crop.x + crop.width - width, x)),
     y: Math.max(crop.y, Math.min(crop.y + crop.height - height, y)),
