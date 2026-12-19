@@ -1,11 +1,12 @@
+import { createDraft } from "/draft.js?v=2";
 import { families, familyOptions, weightOptions } from "/fonts.js?v=2";
-import { setupStudio, listStyles, listChoices, backgrounds } from "/studio.js?v=8";
+import { setupStudio, listStyles, listChoices, backgrounds } from "/studio.js?v=10";
 import { reorderedPages, setupPageDrag } from "/page-order.js?v=1";
-import { textBoxPosition, textDragScroll } from "/text-drag.js?v=1";
+import { relocateTextBox, textBoxPosition, textDragScroll } from "/text-drag.js?v=3";
 import { setupImageCrop } from "/image-crop.js?v=2";
-import { setupImages } from "/images.js?v=7";
+import { setupImages } from "/images.js?v=9";
 import { setupSigning } from "/signing.js?v=8";
-import { setupReview, drawNote } from "/review.js?v=1";
+import { setupReview, drawNote } from "/review.js?v=2";
 import * as pdfjsLib from "/vendor/pdf.min.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
@@ -30,6 +31,7 @@ const state = {
   textLinesByPage: {},
   cleanBgPages: new Set(),
   hoveredLineKey: null,
+  selectedLine: null,
   searchMatches: [], // { pageIndex, x, y, width, height }
   activeSearchIdx: -1,
   watermarks: [],
@@ -42,7 +44,10 @@ const state = {
 
 const appShell = document.querySelector(".app-shell");
 const pdfUpload = document.getElementById("pdf-upload");
-document.getElementById("choose-local-file").addEventListener("click", () => pdfUpload.click());
+const uploadNewPdf = document.getElementById("upload-new-pdf");
+for (const button of [document.getElementById("choose-local-file"), uploadNewPdf]) {
+  button.addEventListener("click", () => pdfUpload.click());
+}
 const fileNameEl = document.getElementById("file-name");
 const backBtn = document.getElementById("back-btn");
 const emptyStateEl = document.getElementById("empty-state");
@@ -117,18 +122,22 @@ function blankPages() {
   return state.pages.slice(state.pdfDoc.numPages);
 }
 
-function historySnapshot() {
-  return JSON.stringify({
+function documentSnapshot() {
+  return {
     watermarks: state.watermarks, annotationChanges: state.annotationChanges,
     items: state.items, imagesReady: state.imagesReady, rotations: state.rotations, crops: state.crops,
     pageOrder: state.pageOrder, deleted: [...state.deleted], blanks: blankPages(), current: currentPageIndex(),
-  });
+  };
 }
 
-function restoreHistory(snapshot) {
-  const { watermarks, annotationChanges, items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = JSON.parse(snapshot);
+function historySnapshot() {
+  return JSON.stringify(documentSnapshot());
+}
+
+function restoreHistory(snapshot, initial = false) {
+  const { watermarks, annotationChanges, items, rotations, imagesReady, crops, pageOrder, deleted, blanks, current } = initial ? snapshot : JSON.parse(snapshot);
   setCropSelection(null);
-  const layoutChanged = JSON.stringify(crops) !== JSON.stringify(state.crops) ||
+  const layoutChanged = initial || JSON.stringify(crops) !== JSON.stringify(state.crops) ||
     pageOrder.join() !== state.pageOrder.join() ||
     deleted.join() !== [...state.deleted].join() ||
     JSON.stringify(rotations) !== JSON.stringify(state.rotations);
@@ -144,18 +153,26 @@ function restoreHistory(snapshot) {
   }
   state.items = imagesReady ? items : [...images.originals(), ...items];
   review.restored();
-  if (layoutChanged) {
+  if (layoutChanged && !initial) {
     refreshPageList(current);
   }
 }
 
+function appendHistory(stack, snapshot) {
+  const entries = stack === "undo" ? state.undoStack : state.redoStack;
+  draft.record(stack, entries.length, snapshot);
+  entries.push(snapshot);
+}
+
 function pushHistory(snapshot = historySnapshot()) {
-  state.undoStack.push(snapshot);
+  appendHistory("undo", snapshot);
+  if (state.redoStack.length) draft.discardRedo();
   state.redoStack = [];
   syncHistoryButtons();
 }
 
 function syncHistoryButtons() {
+  syncPageTransfer();
   review.sync();
   syncShapeOptions();
   undoBtn.disabled = state.undoStack.length === 0;
@@ -465,7 +482,7 @@ deleteItemBtn?.addEventListener("click", deleteSelectedItem);
 
 undoBtn.addEventListener("click", () => {
   if (!state.undoStack.length) return;
-  state.redoStack.push(historySnapshot());
+  appendHistory("redo", historySnapshot());
   restoreHistory(state.undoStack.pop());
   state.selectedId = null;
   hideAnnotToolbar();
@@ -476,7 +493,7 @@ undoBtn.addEventListener("click", () => {
 
 redoBtn.addEventListener("click", () => {
   if (!state.redoStack.length) return;
-  state.undoStack.push(historySnapshot());
+  appendHistory("undo", historySnapshot());
   restoreHistory(state.redoStack.pop());
   state.selectedId = null;
   hideAnnotToolbar();
@@ -562,6 +579,7 @@ function setActiveTool(tool) {
   if ((tool === "line" || tool === "arrow") && !shapeDefaults.color) shapeDefaults.color = "#000000";
   setCropSelection(null);
   state.tool = tool;
+  state.selectedLine = null;
   review.sync();
   document.getElementById("crop-controls").classList.toggle("hidden", tool !== "crop");
   if (!compactLayout.matches) studio.show(tool === "editText" || tool === "text");
@@ -600,13 +618,14 @@ function updateLayerInteractivity(root = pagesContainer) {
 const compactLayout = matchMedia("(max-width: 900px)");
 const workspace = document.querySelector(".workspace");
 let copiedTextBox = null;
+let copiedImage = null;
 const studio = setupStudio({
   compact: compactLayout,
   addText: () => toolsBar.querySelector('[data-tool="text"]').click(),
   apply: () => editDoneBtn.click(),
   remove: () => editDeleteBtn.click(),
   copy: () => activeEditorSession?.copyBox(),
-  duplicate: () => activeEditorSession?.duplicateBox(),
+  duplicate: duplicateSelectedText,
   hasCopy: () => !!copiedTextBox,
   paste: () => pasteTextBox(),
 });
@@ -864,6 +883,9 @@ backBtn?.addEventListener("click", () => {
   if (appShell.classList.contains("signing")) { endSigning(); return; }
   if (!state.pdfDoc) return;
   ++openRequest;
+  draft.clear();
+  state.undoStack = [];
+  state.redoStack = [];
   clearPages();
   closeMobileSidebar();
   setSearchVisible(false);
@@ -873,7 +895,8 @@ backBtn?.addEventListener("click", () => {
   signing.reset();
   review.reset();
   copiedTextBox = null;
-  studio.sync();
+  copiedImage = null;
+  studio.resetStyle();
   state.items = [];
   state.pdfDoc = null;
   releasePrintFrame?.();
@@ -917,7 +940,9 @@ viewportEl.addEventListener("lostpointercapture", e => {
   viewportEl.classList.remove("dragging-page");
 });
 
+const draft = createDraft(showToast);
 const review = setupReview({
+  storeAsset: draft.storeAsset,
   state, uid, visiblePages, sourceIndex, pageViewport, pushHistory, syncHistoryButtons, fontFamilyCss, familyOptions,
   currentPage: () => visiblePages()[currentPageIndex()], redraw: redrawAllOverlays, setTool: setActiveTool,
   updateLayers: updateLayerInteractivity, jump: scrollToBox, toast: showToast, rotateRect: rotateCoverRect,
@@ -925,6 +950,7 @@ const review = setupReview({
 
 const showImageCrop = setupImageCrop(document.querySelector("#image-crop"));
 const images = setupImages({
+  storeAsset: draft.storeAsset,
   showImageCrop,
   state, getSelectedItem, setActiveTool, placeCenteredImage, pushHistory,
   syncHistoryButtons, deleteSelectedItem, showToast, uid, openCopyDialog,
@@ -1095,7 +1121,18 @@ async function fetchTextBlocks(file) {
   }
 }
 
-async function loadPdfFile(file, requestId) {
+function confirmPdfReplacement(name) {
+  const dialog = document.getElementById("replace-pdf");
+  document.getElementById("replace-filename").textContent = name;
+  // Escape closes a dialog without setting a new return value.
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "open"), { once: true });
+  });
+}
+
+async function loadPdfFile(file, requestId, saved = null) {
   const buffer = await file.arrayBuffer();
   if (requestId !== openRequest) return;
   const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
@@ -1108,6 +1145,13 @@ async function loadPdfFile(file, requestId) {
     await doc.destroy();
     return;
   }
+  // Validate the replacement first so a bad file never costs the current draft.
+  const hasWork = state.undoStack.length || state.redoStack.length || activeEditorSession || review.pending();
+  const approved = !state.file || !hasWork || await confirmPdfReplacement(file.name);
+  if (!approved || requestId !== openRequest) {
+    await doc.destroy();
+    return;
+  }
   activeEditorSession?.cancel();
   if (appShell.classList.contains("signing")) endSigning();
   clearPages();
@@ -1117,10 +1161,12 @@ async function loadPdfFile(file, requestId) {
   signing.reset();
   review.reset();
   copiedTextBox = null;
-  studio.sync();
+  copiedImage = null;
+  studio.resetStyle(saved?.snapshot?.textStyle);
   state.pdfDoc = doc;
   state.pages = pages;
   state.file = file;
+  if (!saved) draft.open(file);
   state.fitWidth = true;
   state.fitPage = false;
   state.initialFit = true;
@@ -1141,20 +1187,34 @@ async function loadPdfFile(file, requestId) {
   state.activeSearchIdx = -1;
   state.items = [];
   state.selectedId = null;
-  state.undoStack = [];
-  state.redoStack = [];
+  state.undoStack = saved?.undo ?? [];
+  state.redoStack = saved?.redo ?? [];
   syncHistoryButtons();
   hideAnnotToolbar();
   hideTextSelectionMenu();
 
+  const snapshot = saved?.snapshot;
+  if (snapshot) {
+    const results = await Promise.allSettled([fetchTextBlocks(file), ...saved.assets.map(async ({ key, blob }) => {
+      const image = await images.decode(blob);
+      if (requestId !== openRequest) return;
+      if (key.startsWith("wm-") || key.startsWith("stamp-")) review.restoreAsset(key, image, blob);
+      else images.restoreAsset(key, image);
+    })]);
+    if (requestId !== openRequest) return;
+    if (results.some(result => result.status === "rejected")) showToast("Some draft images could not be restored.", 6000);
+    restoreHistory(snapshot.history, true);
+    Object.assign(state, snapshot.view);
+    downloadName.value = snapshot.name;
+    for (const input of document.querySelectorAll("#quality input")) input.checked = input.value === snapshot.quality;
+  } else fetchTextBlocks(file);
   showDocument(true);
   exportBtn.disabled = false;
   pageJumpInput.disabled = false;
-
   setActiveTool("select");
-  fetchTextBlocks(file);
   renderPages();
-  await renderThumbnails();
+  if (snapshot) jumpToPageNumber(snapshot.history.current + 1);
+  await renderThumbnails(snapshot?.history.current);
 }
 
 function visiblePages() {
@@ -1162,6 +1222,7 @@ function visiblePages() {
 }
 
 function refreshPageList(focusIndex) {
+  state.selectedLine = null;
   setCropSelection(null);
   state.selectedId = null;
   state.hoveredLineKey = null;
@@ -1211,8 +1272,11 @@ document.getElementById("duplicate-page-btn").onclick = () => {
     state.annotationChanges.push({ ...change, page_index: pageIndex });
   }
   for (const item of state.items.filter(it => it.pageIndex === from)) {
-    const id = item.imageIndex == null ? uid() : images.copyId(pageIndex, item.imageIndex);
-    state.items.push({ ...structuredClone(item), id, pageIndex });
+    const linkedImage = item.imageIndex != null && item.id === images.copyId(from, item.imageIndex);
+    const id = linkedImage ? images.copyId(pageIndex, item.imageIndex) : uid();
+    const copy = { ...structuredClone(item), id, pageIndex };
+    if (!linkedImage && item.imageIndex != null) copy.imageIndex = null;
+    state.items.push(copy);
   }
   closeMobileSidebar();
   refreshPageList(position + 1);
@@ -1447,22 +1511,24 @@ async function paintPage(wrapper, signal) {
   const origIdx = Number(wrapper.dataset.page);
   const page = state.pages[sourceIndex(origIdx)];
   const viewport = pageViewport(origIdx, state.zoom);
-  // Limit each canvas on high-density displays and large PDF sheets.
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5,
+  // Supersample small PDF glyphs without increasing the cost of every drag.
+  const deviceScale = window.devicePixelRatio || 1;
+  const limit = Math.min(8192 / Math.max(viewport.width, viewport.height),
     Math.sqrt(8000000 / (viewport.width * viewport.height)));
+  const pdfScale = Math.min(Math.max(2, deviceScale), 3, limit);
+  const overlayScale = Math.min(deviceScale, 3, limit);
 
   const pdfCanvas = document.createElement("canvas");
   pdfCanvas.className = "pdf-canvas";
-  pdfCanvas.width = Math.floor(viewport.width * dpr);
-  pdfCanvas.height = Math.floor(viewport.height * dpr);
+  pdfCanvas.width = Math.max(1, Math.round(viewport.width * pdfScale));
+  pdfCanvas.height = Math.max(1, Math.round(viewport.height * pdfScale));
   pdfCanvas.style.width = `${viewport.width}px`;
   pdfCanvas.style.height = `${viewport.height}px`;
 
   const overlayCanvas = document.createElement("canvas");
   overlayCanvas.className = "overlay-canvas";
-  overlayCanvas.width = Math.floor(viewport.width * dpr);
-  overlayCanvas.height = Math.floor(viewport.height * dpr);
-  overlayCanvas.dataset.dpr = String(dpr);
+  overlayCanvas.width = Math.max(1, Math.round(viewport.width * overlayScale));
+  overlayCanvas.height = Math.max(1, Math.round(viewport.height * overlayScale));
   overlayCanvas.dataset.logicalW = String(viewport.width);
   overlayCanvas.dataset.logicalH = String(viewport.height);
 
@@ -1479,7 +1545,7 @@ async function paintPage(wrapper, signal) {
   } else {
     const task = page.render({
       canvasContext: context, viewport,
-      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+      transform: [pdfCanvas.width / viewport.width, 0, 0, pdfCanvas.height / viewport.height, 0, 0],
     });
     const cancel = () => task.cancel();
     signal.addEventListener("abort", cancel, { once: true });
@@ -2009,23 +2075,100 @@ function matchesTextCopy(data) {
     data.getData("text/plain").replace(/\r\n/g, "\n") === copiedTextBox.box.text;
 }
 
+const moveText = document.getElementById("move-text");
+const movePageInput = document.getElementById("move-text-page");
+const moveTotal = document.getElementById("move-text-total");
+
+const copyPagesButton = document.getElementById("type-copy-pages");
+copyPagesButton.onclick = () => {
+  if (activeEditorSession) activeEditorSession.copyPages();
+  else openCopyDialog(selectedTextBox());
+};
+
+function syncPageTransfer() {
+  const item = getSelectedItem();
+  if (item || activeEditorSession) state.selectedLine = null;
+  studio.showSelection(isPlacedText(item) || !!state.selectedLine);
+  const canCopyText = activeEditorSession || state.selectedLine || isPlacedText(item);
+  const image = images.isEditable(item) && !item.positionLocked;
+  const pages = canCopyText || image ? visiblePages() : [];
+  copyPagesButton.hidden = !canCopyText || pages.length < 2;
+  const number = pages.indexOf(item?.pageIndex) + 1;
+  const visible = number && pages.length > 1 && !activeEditorSession && (item.kind === "text" || image);
+  if (visible) moveText.querySelector("label").textContent = image ? "Move image to page" : "Move text to page";
+  if (visible && (moveText.hidden || moveText.dataset.item !== item.id || movePageInput.defaultValue !== String(number))) {
+    moveText.dataset.item = item.id;
+    movePageInput.max = pages.length;
+    movePageInput.defaultValue = movePageInput.value = number;
+    moveTotal.textContent = "of " + pages.length;
+  }
+  moveText.hidden = !visible;
+}
+
+movePageInput.addEventListener("focus", () => movePageInput.select());
+moveText.addEventListener("submit", event => {
+  event.preventDefault();
+  const item = getSelectedItem();
+  const pageIndex = visiblePages()[movePageInput.valueAsNumber - 1];
+  if (pageIndex == null || (item?.kind !== "text" && (!images.isEditable(item) || item.positionLocked))) return;
+  movePageInput.blur();
+  if (item.pageIndex !== pageIndex) {
+    const position = relocateTextBox(item, pageViewport(item.pageIndex, 1), pageViewport(pageIndex, 1), state.crops[pageIndex]);
+    pushHistory();
+    if (item.kind === "image") images.markChanged(item);
+    Object.assign(item, position, { pageIndex });
+    redrawAllOverlays();
+  }
+  scrollToBox(item);
+});
+
 function addTextBox(box) {
   pushHistory();
-  const item = { ...box, id: uid(), kind: "text", opacity: 1 };
+  const item = { ...box, id: uid(), kind: "text", opacity: box.opacity ?? 1 };
   state.items.push(item);
   state.selectedId = item.id;
+  if (!compactLayout.matches) studio.show(true);
   syncHistoryButtons();
+}
+
+function sourceLineLayout(source, pageIndex) {
+  if (!source?.source_lines?.length) return;
+  const page = pageViewport(pageIndex, 1);
+  return source.source_lines.map(line => ({
+    dx: (line.x - source.x) * page.width, dy: (line.y - source.y) * page.height,
+    baseline: line.baseline_offset, height: line.height * page.height,
+    sourceBox: { x: line.x, y: line.y, width: line.width, height: line.height },
+  }));
+}
+
+function duplicateSelectedText() {
+  if (activeEditorSession) return activeEditorSession.duplicateBox();
+  const box = selectedTextBox();
+  if (box) placeTextCopy(box, box.pageIndex);
+}
+
+function selectedTextBox() {
+  const item = getSelectedItem();
+  if (isPlacedText(item)) {
+    const { origX, origY, origWidth, origHeight, newText, ...box } = item;
+    return { ...box, kind: "text", text: newText ?? item.text };
+  } else if (state.selectedLine) {
+    const { line, pageIndex } = state.selectedLine;
+    const runs = line.runs.map(run => editorRun(run, {}));
+    return { ...runs[0], kind: "text", runs, pageIndex, text: line.text, alignment: "left",
+      x: line.x, y: line.y, width: line.width, height: line.height,
+      lineHeight: line.line_height, baselineOffset: line.source_lines?.[0]?.baseline_offset,
+      lineLayout: sourceLineLayout(line, pageIndex) };
+  }
 }
 
 function placeTextCopy(source, pageIndex, from = pageViewport(source.pageIndex, 1)) {
   const bounds = state.crops[pageIndex] || { x: 0, y: 0, width: 1, height: 1 };
   const page = pageViewport(pageIndex, 1);
-  const width = Math.min(bounds.width, source.width * from.width / page.width);
-  const height = Math.min(bounds.height, source.height * from.height / page.height);
-  const x = Math.max(bounds.x, Math.min(source.x, bounds.x + bounds.width - width));
+  const placement = relocateTextBox(source, from, page, bounds);
+  const { x, y: anchor, height } = placement;
   const lastY = bounds.y + bounds.height - height;
   const step = height + 8 / page.height;
-  const anchor = Math.max(bounds.y, Math.min(source.y, lastY));
   // Search below, then above, including when the source is near the page bottom.
   const occupied = state.items.filter(it => isPlacedText(it) && it.pageIndex === pageIndex && Math.abs(it.x - x) < .001);
   const taken = y => occupied.some(it => Math.abs(it.y - y) < .001);
@@ -2037,10 +2180,10 @@ function placeTextCopy(source, pageIndex, from = pageViewport(source.pageIndex, 
     if (y < bounds.y) y = anchor - bounds.y > lastY - anchor ? bounds.y : lastY;
   }
   const fontPage = source.fontPage ?? sourceIndex(source.pageIndex);
-  addTextBox({ ...structuredClone(source), pageIndex, x, y, width, height,
+  addTextBox({ ...structuredClone(source), ...placement, pageIndex, y,
     fontPage: fontPage < state.pdfDoc.numPages && source.runs.some(run => run.sourceFont) ? fontPage : undefined });
-  studio.show(false);
   setActiveTool("select");
+  studio.show(!compactLayout.matches);
 }
 
 function pasteTextBox() {
@@ -2048,14 +2191,46 @@ function pasteTextBox() {
   if (!copiedTextBox || pageIndex == null) return;
   activeEditorSession?.commit();
   placeTextCopy(copiedTextBox.box, pageIndex, copiedTextBox.page);
+  scrollToBox(getSelectedItem());
 }
 
-document.addEventListener("paste", event => {
-  if (event.defaultPrevented || !state.pdfDoc || activeEditorSession ||
-      event.target.closest("input, textarea, select, [contenteditable], dialog") ||
-      document.querySelector("dialog[open]") || !matchesTextCopy(event.clipboardData)) return;
+function pageClipboardEvent(event) {
+  return state.pdfDoc && !event.defaultPrevented && !activeEditorSession && event.clipboardData &&
+    !event.target.closest("input, textarea, select, [contenteditable], dialog") &&
+    !document.querySelector("dialog[open]");
+}
+
+document.addEventListener("copy", event => {
+  if (!pageClipboardEvent(event) || !window.getSelection()?.isCollapsed) return;
+  const item = getSelectedItem();
+  const box = selectedTextBox();
+  if (!box && !images.isEditable(item)) return;
   event.preventDefault();
-  pasteTextBox();
+  const source = box || item;
+  const token = uid();
+  const entry = { box: structuredClone(source), page: pageViewport(source.pageIndex, 1), token };
+  if (box) {
+    copiedTextBox = entry;
+    event.clipboardData.setData("text/plain", box.text);
+    studio.sync();
+  } else {
+    copiedImage = entry;
+    // Store only a reference on the system clipboard, never the whole PDF.
+    event.clipboardData.setData("application/x-pdf-editor-image", token);
+  }
+  showToast("Copied. Go to another page and paste.");
+});
+
+document.addEventListener("paste", event => {
+  if (!pageClipboardEvent(event)) return;
+  if (copiedImage && event.clipboardData.getData("application/x-pdf-editor-image") === copiedImage.token) {
+    event.preventDefault();
+    const pageIndex = visiblePages()[currentPageIndex()];
+    if (pageIndex != null) copyToPages(copiedImage.box, [pageIndex], copiedImage.page);
+  } else if (matchesTextCopy(event.clipboardData)) {
+    event.preventDefault();
+    pasteTextBox();
+  }
 });
 
 let activeEditorSession = null;
@@ -2077,7 +2252,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     lineHeight: styleOpts.lineHeight,
     baselineOffset: styleOpts.baselineOffset,
     alignment: styleOpts.alignment || "left",
-    sourceFont: firstRun?.source_font || firstRun?.sourceFont,
+    sourceFont: firstRun?.source_font || firstRun?.sourceFont || styleOpts.sourceFont,
     fontSize: Number(fontSize) || 14,
     fontFamily: styleOpts.fontFamily || "sans",
     fontWeight: Number(styleOpts.fontWeight) || firstRunWeight || (styleOpts.bold ? 700 : 400),
@@ -2093,6 +2268,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   const initialRuns = styleOpts.runs?.length
     ? styleOpts.runs.map(r => editorRun(r, fmt))
     : [{ ...fmt, text: initialText || "" }];
+  const originalFormat = { ...fmt, runs: initialRuns, height: styleOpts.height };
 
   const wrap = document.createElement("div");
   wrap.className = "inline-editor-wrap";
@@ -2137,6 +2313,7 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
   editor.dataset.ptSize = String(fmt.fontSize);
   editor.style.fontFamily = fontFamilyCss(fmt.fontFamily, fmt.sourceFont, styleOpts.addedText);
   editor.dataset.fontFamily = fmt.fontFamily;
+  if (fmt.sourceFont) editor.dataset.sourceFont = fmt.sourceFont;
   editor.style.color = textPaint(fmt.color, fmt.alpha);
   editor.style.fontWeight = String(fmt.fontWeight);
   editor.style.fontStyle = fmt.italic ? "italic" : "normal";
@@ -2564,23 +2741,18 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     if (state.pdfDoc) pagePillBar?.classList.remove("hidden");
     activeEditorSession = null;
     studio.bind(null);
+    syncPageTransfer();
     // End one-shot placement before an outside pointerdown reaches the page.
     if (state.tool === "text") setActiveTool("select");
     scheduleRefit();
     wrapper.classList.remove("editing-item");
     if (sourceMask) {
-      const pdf = wrapper.querySelector(".pdf-canvas");
-      const render = cleanRenders.get(pdf);
-      if (applying && render) {
-        // Keep a fast commit from briefly exposing the original while loading.
-        const remove = () => sourceMask.remove();
-        render.image.then(remove, remove);
-      } else {
-        sourceMask.remove();
-        cleanRenders.delete(pdf);
-      }
+      // On commit, refreshCleanPageBackground installs the persistent mask
+      // synchronously before the next paint.
+      sourceMask.remove();
+      if (!applying) cleanRenders.delete(wrapper.querySelector(".pdf-canvas"));
     }
-    if (styleOpts.itemId) drawOverlay(overlay, pageIdx);
+    if (styleOpts.itemId || sourceMask) drawOverlay(overlay, pageIdx);
   };
 
   const readBox = () => {
@@ -2599,45 +2771,54 @@ function spawnInlineTextarea(wrapper, normX, normY, initialText, fontSize, color
     return { text: plain, format };
   };
 
+  const unchanged = () => editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment
+    && fmt.bgColor === (styleOpts.bgColor || null);
+
   const finish = (commit, snapshot) => {
     if (done) return;
     done = true;
-    const unchanged = editor.innerHTML === originalEditorHtml && fmt.alignment === originalAlignment
-      && fmt.bgColor === (styleOpts.bgColor || null);
-    const applying = commit && !((styleOpts.originalPdfText || styleOpts.itemId) && unchanged);
-    if (applying) snapshot ??= readBox();
+    const applying = commit && !((styleOpts.originalPdfText || styleOpts.itemId) && unchanged());
+    if (applying) {
+      snapshot ??= readBox();
+      if (snapshot.text.trim()) {
+        const page = styleOpts.fontPage ?? sourceIndex(pageIdx);
+        studio.rememberStyle(snapshot.format, page < state.pdfDoc.numPages ? page : undefined);
+      }
+    }
     wrap.remove();
     cleanup(applying);
     if (applying) onCommit(snapshot.text, snapshot.format);
   };
 
-  const copyBox = duplicate => {
-    const snapshot = readBox();
+  const copyBox = action => {
+    // Measuring a pristine box in the DOM would replace PDF metrics with
+    // browser font metrics and add a rounding allowance on every duplicate.
+    const pristine = (styleOpts.originalPdfText || styleOpts.itemId) && unchanged();
+    const snapshot = pristine ? { text: initialText, format: originalFormat } : readBox();
     if (!snapshot.text.trim()) return showToast("Enter text first.");
     // A copy is always new text. Never copy a replacement's source removal area.
     const box = { ...snapshot.format, text: snapshot.text, widthLocked: !!styleOpts.widthLocked,
       pageIndex: pageIdx, x: normX, y: normY, fontPage: styleOpts.fontPage };
-    if (box.text === initialText && editor.innerHTML === originalEditorHtml && box.text.includes("\n")) {
+    if (pristine) {
+      box.fitScale = styleOpts.fitScale;
       const source = styleOpts.originalPdfText && originalParagraph(pageIdx, {
         x: normX, y: normY, width: styleOpts.width, height: styleOpts.height,
       });
-      const page = pageViewport(pageIdx, 1);
-      box.lineLayout = styleOpts.lineLayout ?? source?.source_lines?.map(line => ({
-        dx: (line.x - normX) * page.width, dy: (line.y - normY) * page.height,
-        baseline: line.baseline_offset, height: line.height * page.height,
-      }));
+      box.lineLayout = styleOpts.lineLayout ?? sourceLineLayout(source, pageIdx);
     }
-    if (!duplicate) return copyTextBox(box);
+    if (action === "copy") return copyTextBox(box);
     finish(true, snapshot);
+    if (action === "pages") return openCopyDialog({ ...box, kind: "text" });
     placeTextCopy(box, pageIdx);
   };
 
   activeEditorSession = {
     pageIdx, itemId: styleOpts.itemId, commit: () => finish(true), cancel: () => finish(false),
-    copyBox: () => copyBox(false), duplicateBox: () => copyBox(true),
+    copyBox: () => copyBox("copy"), duplicateBox: () => copyBox("duplicate"), copyPages: () => copyBox("pages"),
   };
-  if (styleOpts.itemId) wrapper.classList.add("editing-item");
+  syncPageTransfer();
   if (styleOpts.itemId || sourceMask) {
+    wrapper.classList.add("editing-item");
     state.hoveredLineKey = null;
     drawOverlay(overlay, pageIdx);
   }
@@ -2749,9 +2930,8 @@ function cleanPageImage(pdfCanvas, pageIdx, sourceRect = null) {
   return render;
 }
 
-function maskOriginalText(wrapper, pageIdx, rect) {
+function sourceCover(pdf, rect) {
   // Keep the mask independent of the editor, which shrinks while typing.
-  const pdf = wrapper.querySelector(".pdf-canvas");
   const x = Math.max(0, Math.floor(rect.x * pdf.width) - 1);
   const y = Math.max(0, Math.floor(rect.y * pdf.height) - 1);
   const mask = document.createElement("canvas");
@@ -2765,6 +2945,12 @@ function maskOriginalText(wrapper, pageIdx, rect) {
   const ctx = mask.getContext("2d");
   // Hide the entire source immediately, even on a slow connection.
   ctx.drawImage(pdf, x, y, 1, 1, 0, 0, mask.width, mask.height);
+  return { mask, ctx, x, y };
+}
+
+function maskOriginalText(wrapper, pageIdx, rect) {
+  const pdf = wrapper.querySelector(".pdf-canvas");
+  const { mask, ctx, x, y } = sourceCover(pdf, rect);
   wrapper.appendChild(mask);
   const render = cleanPageImage(pdf, pageIdx, rect);
   render.image.then(img => {
@@ -2776,6 +2962,7 @@ function maskOriginalText(wrapper, pageIdx, rect) {
 }
 
 const backgroundRequests = new WeakMap();
+const cleanedText = new WeakMap();
 
 async function refreshCleanPageBackground(pageIdx) {
   if (!state.file) return;
@@ -2783,6 +2970,19 @@ async function refreshCleanPageBackground(pageIdx) {
   const pdfCanvas = wrapper?.querySelector(".pdf-canvas");
   if (!pdfCanvas) return;
 
+  // A PDF.js repaint (zoom, page remount) restores the original ink. Keep
+  // covers below the PDF preview until this specific canvas is cleaned.
+  const replacements = state.items.filter(it => it.kind === "textReplace" && it.pageIndex === pageIdx);
+  const cleaned = cleanedText.get(pdfCanvas);
+  wrapper.querySelectorAll("[data-source-cover]").forEach(mask => mask.remove());
+  for (const item of replacements) {
+    if (cleaned?.has(item.id)) continue;
+    const { mask } = sourceCover(pdfCanvas, {
+      x: item.origX, y: item.origY, width: item.origWidth, height: item.origHeight,
+    });
+    mask.dataset.sourceCover = item.id;
+    pdfCanvas.after(mask);
+  }
   const render = cleanPageImage(pdfCanvas, pageIdx);
   backgroundRequests.set(pdfCanvas, render);
   try {
@@ -2790,6 +2990,8 @@ async function refreshCleanPageBackground(pageIdx) {
     if (!pdfCanvas.isConnected || backgroundRequests.get(pdfCanvas) !== render) return;
     const ctx = pdfCanvas.getContext("2d");
     ctx.drawImage(img, 0, 0, pdfCanvas.width, pdfCanvas.height);
+    cleanedText.set(pdfCanvas, new Set(replacements.map(item => item.id)));
+    wrapper.querySelectorAll("[data-source-cover]").forEach(mask => mask.remove());
     if (render.hasReplacements) state.cleanBgPages.add(pageIdx);
     else state.cleanBgPages.delete(pageIdx);
     drawOverlay(wrapper.querySelector(".overlay-canvas"), pageIdx);
@@ -2805,13 +3007,15 @@ function refreshAllDirtyPages() {
   for (const pageIdx of visiblePages()) {
     const hasReplace = state.items.some((it) => it.kind === "textReplace" && it.pageIndex === pageIdx);
     const pdf = document.querySelector(`.page-wrapper[data-page="${pageIdx}"] .pdf-canvas`);
-    if (hasReplace || images.removals(pageIdx).length || state.cleanBgPages.has(pageIdx) || backgroundRequests.has(pdf)) {
+    if (hasReplace || images.removals(pageIdx).length || state.cleanBgPages.has(pageIdx) ||
+        backgroundRequests.has(pdf) || pdf?.parentElement.querySelector("[data-source-cover]")) {
       refreshCleanPageBackground(pageIdx);
     }
   }
 }
 
 function redrawAllOverlays() {
+  syncPageTransfer();
   document.querySelectorAll(".overlay-canvas").forEach((canvas) => {
     const pageIdx = Number(canvas.parentElement.dataset.page);
     drawOverlay(canvas, pageIdx);
@@ -2955,9 +3159,9 @@ function copiedTextLines(item) {
   const lines = runsByLine(item.runs);
   if (lines.length !== item.lineLayout.length || lines.some(line => !line.length)) return [item];
   const page = pageViewport(item.pageIndex, 1);
-  const parts = item.lineLayout.map(({ dx, dy, baseline, height }, i) => ({
+  const parts = item.lineLayout.map(({ dx, dy, baseline, height, sourceBox }, i) => ({
     ...item, x: item.x + dx / page.width, y: item.y + dy / page.height,
-    baselineOffset: baseline, height: height / page.height, lineHeight: undefined,
+    baselineOffset: baseline, height: height / page.height, lineHeight: undefined, sourceBox,
     text: lines[i].map(run => run.text).join(""), runs: lines[i],
   }));
   return parts.some(p => p.x < 0 || p.y < 0 || p.x >= 1 || p.y >= 1) ? [item] : parts;
@@ -2971,6 +3175,9 @@ function textOperations(items) {
       .map((it) => ({
         page_index: it.pageIndex,
         font_page: it.fontPage,
+        source_box: it.sourceBox,
+        source_scale: it.fitScale,
+        rotation_delta: state.rotations[it.pageIndex] || 0,
         auto_width: !it.widthLocked,
         x: it.x,
         y: it.y,
@@ -3083,13 +3290,15 @@ function syncTextPreview(canvas, pageIdx, items) {
       const doc = await task.promise;
       if (!current()) return;
       const page = await doc.getPage(1);
-      const dpr = Number(canvas.dataset.dpr || 1);
-      const viewport = page.getViewport({ scale: 1.35 * zoom * dpr, rotation: (page.rotate + rotation) % 360 });
+      const pdf = canvas.parentElement.querySelector(".pdf-canvas");
+      const viewport = page.getViewport({ scale: 1.35 * zoom, rotation: (page.rotate + rotation) % 360 });
       const layer = document.createElement("canvas");
       layer.className = "text-preview";
-      layer.width = canvas.width;
-      layer.height = canvas.height;
-      await page.render({ canvasContext: layer.getContext("2d"), viewport }).promise;
+      layer.width = pdf.width;
+      layer.height = pdf.height;
+      await page.render({ canvasContext: layer.getContext("2d"), viewport,
+        transform: [layer.width / viewport.width, 0, 0, layer.height / viewport.height, 0, 0],
+      }).promise;
       if (!current()) return;
       preview.layer = layer;
       canvas.before(layer);
@@ -3108,10 +3317,9 @@ function syncTextPreview(canvas, pageIdx, items) {
 function drawOverlay(canvas, pageIdx, previewItem = null) {
   if (!canvas.isConnected) return;
   const ctx = canvas.getContext("2d");
-  const dpr = Number(canvas.dataset.dpr || 1);
   const w = Number(canvas.dataset.logicalW || canvas.width);
   const h = Number(canvas.dataset.logicalH || canvas.height);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
   // Search match highlights
@@ -3123,13 +3331,12 @@ function drawOverlay(canvas, pageIdx, previewItem = null) {
     ctx.restore();
   });
 
-  // Highlight only the currently hovered untouched text line in editText mode
-  if (state.tool === "editText" && activeEditorSession?.pageIdx !== pageIdx) {
+  if ((state.tool === "editText" || state.selectedLine?.pageIndex === pageIdx) && activeEditorSession?.pageIdx !== pageIdx) {
     const lines = state.textLinesByPage[sourceIndex(pageIdx)] || [];
     lines.forEach((ln, idx) => {
       if (findReplacedItemForLine(pageIdx, ln)) return;
       const key = `${pageIdx}:${idx}`;
-      if (state.hoveredLineKey !== key) return;
+      if (state.hoveredLineKey !== key && state.selectedLine?.line !== ln) return;
       ctx.save();
       ctx.strokeStyle = "#3b82f6";
       ctx.fillStyle = "rgba(59, 130, 246, 0.14)";
@@ -3530,6 +3737,7 @@ function resizeSnapshot(item) {
 }
 
 function resizeTextItem(item, start, dx, dy) {
+  if (dx) delete item.fitScale;
   const width = start.width || 0.03;
   const height = start.height || 0.02;
   if (dx) item.widthLocked = true;
@@ -3588,6 +3796,7 @@ function editPlacedText(item, canvas, event) {
     }
     pushHistory();
     delete item.lineLayout;
+    delete item.fitScale;
     Object.assign(item, fmt, { [key]: val });
     syncHistoryButtons();
     drawOverlay(canvas, item.pageIndex);
@@ -4014,7 +4223,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
   });
 
-  function beginTextMove(event, nx, ny, existingItem = null) {
+  function beginItemMove(event, nx, ny, existingItem = null) {
     const pad = event.pointerType === "touch" ? 0.02 : state.tool === "editText" ? 0.008 : 0;
     const line = existingItem ? null : findExistingTextLine(pageIdx, nx, ny, pad)?.line;
     if (!line && !existingItem) return false;
@@ -4038,7 +4247,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     return true;
   }
 
-  function positionTextBox(move, pointer) {
+  function positionDraggedItem(move, pointer) {
     const frame = pagesContainer.children[pageIndexAtY(pointer.clientY)];
     if (!frame || pointer.clientY < frame.getBoundingClientRect().top) return;
     const dest = frame.matches(".page-wrapper") ? frame : frame.querySelector(".page-wrapper");
@@ -4056,18 +4265,18 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     if (overlay) drawOverlay(overlay, index);
   }
 
-  function scrollTextDrag(move) {
+  function scrollItemDrag(move) {
     move.frame = null;
     if (signal.aborted || pendingEditLine !== move) return;
     const speed = textDragScroll(move.point, viewportEl.getBoundingClientRect());
     const before = viewportEl.scrollTop;
     if (speed) viewportEl.scrollTop += speed;
     if (before !== viewportEl.scrollTop) {
-      move.frame = requestAnimationFrame(() => scrollTextDrag(move));
+      move.frame = requestAnimationFrame(() => scrollItemDrag(move));
     }
   }
 
-  function movePdfText(e, nx, ny) {
+  function dragPageItem(e, nx, ny) {
     const move = pendingEditLine;
     if (move.pointer !== e.pointerId) return;
     if (!move.target) {
@@ -4076,7 +4285,9 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       move.target = move.existingItem || movablePdfText(canvas, pageIdx, move.line);
       move.originX = move.target.x;
       move.originY = move.target.y;
-      if (move.target.kind === "text") {
+      if (move.target.kind === "image") images.markChanged(move.target);
+      if (move.target.kind === "text" || move.target.kind === "image") {
+        move.size = { width: move.target.width, height: move.target.height };
         // Keep the pointer capture alive even several pages away from the source.
         pageObserver.unobserve(wrapper);
         move.wrapper = wrapper;
@@ -4085,14 +4296,12 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
           x: (move.startNx - move.originX) * rect.width, y: (move.startNy - move.originY) * rect.height,
           width: move.target.width * rect.width, height: move.target.height * rect.height,
         };
-        move.onScroll = () => positionTextBox(move, move.point);
+        move.onScroll = () => positionDraggedItem(move, move.point);
         viewportEl.addEventListener("scroll", move.onScroll, { passive: true, signal });
       }
       if (!move.existingItem) {
-        const { x, y, width, height } = move.line;
-        const mask = maskOriginalText(wrapper, pageIdx, { x, y, width, height });
         state.items.push(move.target);
-        refreshCleanPageBackground(pageIdx).finally(() => mask.remove());
+        refreshCleanPageBackground(pageIdx);
       }
       state.selectedId = move.target.id;
       state.hoveredLineKey = null;
@@ -4102,8 +4311,8 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     wrapper.classList.add("moving-item");
     if (move.grab) {
       move.point = e;
-      positionTextBox(move, e);
-      move.frame ??= requestAnimationFrame(() => scrollTextDrag(move));
+      positionDraggedItem(move, e);
+      move.frame ??= requestAnimationFrame(() => scrollItemDrag(move));
       return;
     }
     item.x = Math.max(0, Math.min(1 - item.width, move.originX + nx - move.startNx));
@@ -4114,6 +4323,10 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
   // In 'select' mode, clicking an annotation on textLayer selects/drags it cleanly
   textLayerDiv.addEventListener("pointerdown", (e) => {
     if (state.tool !== "select" || state.spacePanning) return;
+    if (state.selectedLine) {
+      state.selectedLine = null;
+      redrawAllOverlays();
+    }
     const { nx, ny } = normCoords(e);
     if (!e.isPrimary || e.button !== 0 || e.shiftKey) return;
     const touchId = e.pointerType === "touch" && e.target.closest(".item-touch-target")?.dataset.id;
@@ -4135,12 +4348,13 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     }
     // The dedicated resize grip handles the corner. Keep even short words draggable.
     if (hit?.kind === "text") {
-      beginTextMove(e, nx, ny, hit);
+      beginItemMove(e, nx, ny, hit);
       return;
     }
     if (hit && (touchId || hit.kind === "image" || hit.kind === "note")) {
       if (images.isOriginal(hit) && !images.picking() && hit !== selectedItem &&
-          beginTextMove(e, nx, ny)) return;
+          beginItemMove(e, nx, ny)) return;
+      if (hit.kind === "image") return beginItemMove(e, nx, ny, hit);
       e.preventDefault();
       textLayerDiv.setPointerCapture(e.pointerId);
       state.selectedId = hit.id;
@@ -4152,7 +4366,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       return;
     }
     const resizing = selectedItem && hitResizeHandle(selectedItem, nx, ny);
-    if (!resizing && (!hit || hit.kind === "textReplace") && beginTextMove(e, nx, ny, hit)) return;
+    if (!resizing && (!hit || hit.kind === "textReplace") && beginItemMove(e, nx, ny, hit)) return;
     if (resizing || hit) {
       e.preventDefault();
       if (resizing) {
@@ -4265,7 +4479,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       if (!e.isPrimary || e.button !== 0) return;
       const hit = hitTest(pageIdx, nx, ny, canvas);
       if (isTextHighlight(hit)) return;
-      beginTextMove(e, nx, ny, isPlacedText(hit) ? hit : null);
+      beginItemMove(e, nx, ny, isPlacedText(hit) ? hit : null);
       return;
     }
 
@@ -4276,7 +4490,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       const style = { ...studio.defaults, addedText: true };
       spawnInlineTextarea(wrapper, nx, ny, "", style.fontSize, style, (val, fmt) => {
         if (!val.trim()) return;
-        addTextBox({ ...fmt, text: val, pageIndex: pageIdx, x: nx, y: ny });
+        addTextBox({ ...fmt, fontPage: fmt.sourceFont ? style.fontPage : undefined, text: val, pageIndex: pageIdx, x: nx, y: ny });
         drawOverlay(canvas, pageIdx);
       });
       return;
@@ -4350,7 +4564,7 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
     const { nx, ny } = normCoords(e);
 
     if (pendingEditLine) {
-      movePdfText(e, nx, ny);
+      dragPageItem(e, nx, ny);
       return;
     }
     if (state.tool === "select" && !dragTarget && e.pointerType !== "touch") {
@@ -4441,21 +4655,34 @@ function attachOverlayEvents(canvas, textLayerDiv, pageIdx, signal) {
       if (move.pointer !== event.pointerId) return;
       pendingEditLine = null;
       wrapper.classList.remove("moving-item");
-      if (!move.target) return;
+      if (!move.target) {
+        if (event.type === "pointerup" && state.tool === "select") {
+          if (move.line) state.selectedLine = { pageIndex: pageIdx, line: move.line };
+          if (!compactLayout.matches) studio.show(move.existingItem?.kind !== "image");
+          redrawAllOverlays();
+        }
+        return;
+      }
       if (move.grab) {
         cancelAnimationFrame(move.frame);
         viewportEl.removeEventListener("scroll", move.onScroll);
         pageObserver.observe(wrapper);
-        if (event.type === "pointerup") positionTextBox(move, event);
+        if (event.type === "pointerup") {
+          positionDraggedItem(move, event);
+          const dest = move.target.pageIndex;
+          const box = { ...move.target, ...move.size };
+          Object.assign(move.target, relocateTextBox(box, pageViewport(pageIdx, 1), pageViewport(dest, 1), state.crops[dest]));
+        }
       }
       if (event.type === "pointercancel" ||
           (move.target.pageIndex === pageIdx && Math.abs(move.target.x - move.originX) < 1e-6 &&
            Math.abs(move.target.y - move.originY) < 1e-6)) {
         restoreHistory(move.before);
         state.selectedId = move.previousId;
-        if (!move.existingItem) refreshCleanPageBackground(pageIdx);
+        if (!move.existingItem || move.target.imageIndex != null) refreshCleanPageBackground(pageIdx);
       } else {
         pushHistory(move.before);
+        if (!compactLayout.matches) studio.show(move.target.kind !== "image");
       }
       if (state.tool === "editText") {
         suppressNextClick = true;
@@ -4823,15 +5050,22 @@ coverList.onchange = () => {
   coverApply.disabled = coverMode !== "review" && !coverChoices.some(choice => choice.input.checked);
 };
 document.querySelector("#cover-cancel").onclick = () => coverDialog.close();
-coverDialog.addEventListener("close", () => { if (!coverDialog.open) searchVersion++; });
+coverDialog.addEventListener("close", () => {
+  if (!coverDialog.open) {
+    searchVersion++;
+    copySource = null;
+  }
+});
 
-document.querySelector("#cover-copy").onclick = openCopyDialog;
+document.querySelector("#cover-copy").onclick = () => openCopyDialog();
+let copySource = null;
 
-function openCopyDialog() {
-  const item = getSelectedItem();
+function openCopyDialog(item = getSelectedItem()) {
   if (!item) return;
   if (visiblePages().length < 2) return showToast("No other pages to copy to");
-  showCoverDialog("copy", item.kind === "image" ? "Copy image to pages" : "Copy box to pages", "Copy");
+  copySource = structuredClone(item);
+  const label = item.kind === "image" ? "image" : item.kind === "text" ? "text" : "box";
+  showCoverDialog("copy", "Copy " + label + " to pages", "Copy");
   visiblePages().forEach((page, index) => {
     if (page !== item.pageIndex) coverChoice(page, "Page " + (index + 1), false);
   });
@@ -4908,6 +5142,29 @@ function reviewCovers(items, printing) {
   }
 }
 
+function copyToPages(source, choices, from = pageViewport(source.pageIndex, 1)) {
+  pushHistory();
+  const additions = choices.map(pageIndex => {
+    const placement = relocateTextBox(source, from, pageViewport(pageIndex, 1), state.crops[pageIndex]);
+    const copy = { ...structuredClone(source), ...placement, id: uid(), pageIndex };
+    if (copy.kind === "image") {
+      copy.imageIndex = null;
+      copy.positionLocked = false;
+    } else {
+      const fontPage = source.fontPage ?? sourceIndex(source.pageIndex);
+      if (fontPage < state.pdfDoc.numPages) copy.fontPage = fontPage;
+    }
+    return copy;
+  });
+  state.items.push(...additions);
+  state.selectedId = additions[0].id;
+  setActiveTool("select");
+  studio.show(!compactLayout.matches && source.kind === "text");
+  syncHistoryButtons();
+  scrollToBox(additions[0]);
+  showToast((source.kind === "text" ? "Text" : "Image") + " copied to " + choices.length + (choices.length === 1 ? " page" : " pages"));
+}
+
 coverApply.onclick = () => {
   const choices = coverChoices.filter(entry => entry.input.checked).map(entry => entry.value);
   coverDialog.close();
@@ -4916,22 +5173,11 @@ coverApply.onclick = () => {
     return;
   }
   if (!choices.length) return;
-  const source = getSelectedItem();
-  pushHistory();
-  if (coverMode === "copy" && source.kind === "image") {
-    const from = pageViewport(source.pageIndex, 1);
-    for (const pageIndex of choices) {
-      const to = pageViewport(pageIndex, 1);
-      const aspect = (source.width * from.width) / (source.height * from.height);
-      const width = Math.min(source.width, aspect * to.height / to.width);
-      const height = width * to.width / (to.height * aspect);
-      state.items.push({ ...source, id: uid(), pageIndex, imageIndex: null, width, height,
-        x: Math.min(source.x, 1 - width), y: Math.min(source.y, 1 - height) });
-    }
-    redrawAllOverlays();
-    showToast("Image copied to selected pages");
-    return;
+  const source = copySource;
+  if (coverMode === "copy" && ["text", "image"].includes(source.kind)) {
+    return copyToPages(source, choices);
   }
+  pushHistory();
   const additions = coverMode === "copy"
     ? choices.map(pageIndex => ({ ...source, id: uid(), pageIndex }))
     : choices.map(rect => ({ ...rect, id: uid(), kind: "redact", coverTool: "redact", fillColor: "#000000" }));
@@ -4985,6 +5231,7 @@ function printPdf(blob) {
 
 async function exportPdf(coverIds, printing) {
   if (!state.file) return;
+  uploadNewPdf.disabled = true;
   printBtn.disabled = true;
   exportBtn.disabled = true;
   exportBtn.querySelector("span").textContent = printing ? "Preparing print…" : "Exporting…";
@@ -5072,6 +5319,7 @@ async function exportPdf(coverIds, printing) {
   } catch (err) {
     showToast(`Export failed: ${err.message}`, 4000);
   } finally {
+    uploadNewPdf.disabled = false;
     printBtn.disabled = false;
     exportBtn.disabled = !state.pdfDoc;
     exportBtn.querySelector("span").textContent = "Export PDF";
@@ -5101,4 +5349,30 @@ async function openLinkedPdf() {
   }
 }
 
-openLinkedPdf();
+window.addEventListener("pagehide", () => {
+  if (!state.file || !pagesContainer.children.length) return;
+  activeEditorSession?.commit();
+  const { zoom, fitWidth, fitPage, initialFit } = state;
+  draft.save({
+    history: documentSnapshot(), textStyle: studio.defaults,
+    undo: state.undoStack.length, redo: state.redoStack.length,
+    view: { zoom, fitWidth, fitPage, initialFit },
+    name: downloadName.value, quality: document.querySelector("#quality input:checked").value,
+  });
+});
+
+async function resumeDocument() {
+  const requestId = ++openRequest;
+  const saved = await draft.read();
+  if (requestId !== openRequest) return;
+  if (!saved) return openLinkedPdf();
+  try {
+    await loadPdfFile(saved.file, requestId, saved);
+  } catch (error) {
+    if (requestId !== openRequest) return;
+    console.warn("Could not restore PDF", error);
+    showToast("Could not restore the draft. Please reopen the PDF.", 6000);
+  }
+}
+
+resumeDocument();
