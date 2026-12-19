@@ -6,6 +6,7 @@
   <title>PDF Editor</title>
   <link rel="stylesheet" href="/styles.css?v=60" />
   <link rel="stylesheet" href="/studio.css?v=13" />
+  <link rel="stylesheet" href="/review.css?v=1" />
 </head>
 <body>
   <div class="app-shell">
@@ -250,6 +251,102 @@
       </div>
     </template>
 
+    <section id="watermark-panel" class="inspector-panel review-panel hidden" aria-label="Watermarks">
+      <div class="inspector-header">
+        <span class="inspector-icon" aria-hidden="true"></span><h2>Watermark</h2>
+        <button class="inspector-done" data-close title="Exit without applying changes">Close</button>
+      </div>
+      <div id="wm-library" class="review-list"></div>
+      <button id="wm-new" class="review-primary" hidden>+ Add watermark</button>
+      <form id="wm-form" class="review-fields">
+        <div class="review-switch">
+          <label><input type="radio" name="source" value="text" checked>Text</label>
+          <label><input type="radio" name="source" value="image">Image</label>
+        </div>
+        <div id="wm-words" class="review-fields">
+          <label>Watermark text<input id="wm-text" value="CONFIDENTIAL" maxlength="160" dir="auto"></label>
+          <div class="review-pair">
+            <label>Font<select id="wm-font"></select></label>
+            <label>Color<input type="color" id="wm-color" value="#475569"></label>
+          </div>
+          <div class="review-inline">
+            <label><input type="checkbox" id="wm-bold" checked>Bold</label>
+            <label><input type="checkbox" id="wm-italic">Italic</label>
+          </div>
+        </div>
+        <div id="wm-picture" hidden>
+          <img id="wm-logo" alt="Watermark preview" hidden>
+          <label class="review-upload">Choose image<input type="file" id="wm-file" accept="image/png,image/jpeg,image/webp"></label>
+        </div>
+        <div class="inspector-sliders">
+          <label>Size<input type="range" id="wm-size" min="5" max="100" value="65"><output></output></label>
+          <label>Opacity<input type="range" id="wm-opacity" min="5" max="100" value="25"><output></output></label>
+          <label>Rotation<input type="range" id="wm-angle" min="-180" max="180" step="1" value="-35"><output></output></label>
+        </div>
+        <div class="review-pair">
+          <label>Position<select id="wm-position">
+            <option value="0">Top left</option><option value="1">Top center</option><option value="2">Top right</option>
+            <option value="3">Middle left</option><option value="4" selected>Center</option><option value="5">Middle right</option>
+            <option value="6">Bottom left</option><option value="7">Bottom center</option><option value="8">Bottom right</option>
+          </select></label>
+          <label>Repeat<select id="wm-repeat"><option value="1">Single</option><option value="2">2 × 2</option><option value="3">3 × 3</option><option value="4">4 × 4</option></select></label>
+        </div>
+        <label>Apply to<select id="wm-pages">
+          <option value="all">All pages</option><option value="current">Current page</option>
+          <option value="odd">Odd pages</option><option value="even">Even pages</option><option value="custom">Custom range</option>
+        </select></label>
+        <input id="wm-range" aria-label="Custom page range" placeholder="e.g. 1, 3–5, 8" hidden>
+        <small id="wm-status" role="status"></small>
+        <button id="wm-apply" class="review-primary">Apply watermark</button>
+        <button id="wm-cancel" type="button" class="review-secondary">Cancel</button>
+      </form>
+    </section>
+
+    <section id="annotate-panel" class="inspector-panel review-panel hidden" aria-label="Annotations">
+      <div class="inspector-header">
+        <span class="inspector-icon" aria-hidden="true"></span><h2>Annotate</h2>
+        <button class="inspector-done" data-close>Done</button>
+      </div>
+      <div id="annotation-modes" class="inspector-actions">
+        <button data-mark="note"><svg class="dock-icon" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4V6a2 2 0 0 1 1-2Z M8 9h9M8 13h6"/></svg>Sticky note</button>
+        <button data-mark="highlight"><svg class="dock-icon" viewBox="0 0 24 24"><path d="m4 15 11-11 5 5-11 11H4zM7 12l5 5M3 22h18"/></svg>Highlight</button>
+        <button data-mark="underline"><u>U</u>Underline</button>
+        <button data-mark="strikeout"><s>S</s>Strikeout</button>
+        <button data-mark="squiggly"><svg class="dock-icon" viewBox="0 0 24 24"><path d="m2 14 5-5 5 5 5-5 5 5"/></svg>Squiggly</button>
+      </div>
+      <p id="annotation-hint" class="inspector-hint"></p>
+      <div class="review-pair">
+        <label>Author<input id="annotation-author" maxlength="100" placeholder="Your name" dir="auto"></label>
+        <label>Color<input type="color" id="annotation-color" value="#f59e0b"></label>
+      </div>
+      <div class="inspector-sliders" id="annotation-fade" hidden>
+        <label>Opacity<input type="range" id="annotation-opacity" min="5" max="100" value="50"><output></output></label>
+      </div>
+      <div class="review-count"><strong>Annotations</strong><span id="annotation-count" class="badge"></span></div>
+      <div id="annotation-list" class="review-list"></div>
+    </section>
+    <dialog id="annotation-dialog" aria-labelledby="annotation-title">
+      <form id="annotation-form" class="review-fields">
+        <div class="inspector-header">
+          <span class="inspector-icon" aria-hidden="true"></span><h2 id="annotation-title">Sticky note</h2>
+          <button type="button" class="inspector-done" id="annotation-cancel">Cancel</button>
+        </div>
+        <div class="review-pair">
+          <label>Author<input id="comment-author" maxlength="100" placeholder="Your name" dir="auto"></label>
+          <label>Color<input id="comment-color" type="color"></label>
+        </div>
+        <label id="comment-type-label">Markup<select id="comment-type">
+          <option value="highlight">Highlight</option><option value="underline">Underline</option>
+          <option value="strikeout">Strikeout</option><option value="squiggly">Squiggly</option>
+        </select></label>
+        <div class="inspector-sliders" id="comment-fade">
+          <label>Opacity<input type="range" id="comment-opacity" min="5" max="100"><output></output></label>
+        </div>
+        <label>Comment<textarea id="comment-text" maxlength="4000" rows="5" placeholder="Write a comment…" dir="auto" autofocus></textarea></label>
+        <div class="review-inline"><button type="button" class="review-secondary" id="comment-delete">Delete</button>
+          <button class="review-primary" id="comment-save">Save</button></div>
+      </form>
+    </dialog>
     <nav id="sign-dock" class="inspector-panel hidden" aria-label="Signing tools">
       <div class="inspector-header">
         <span class="inspector-icon" aria-hidden="true"><svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c5-3 12-13 10-14-3-2-8 12-5 14 2 1 4-4 5-5-1 6 3 3 5 2l3 1M3 21h18"/></svg></span>
@@ -501,6 +598,14 @@
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.4"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>
         <span class="dock-label">Image</span>
       </button>
+      <button class="dock-btn" data-tool="annotate" title="Add comments and mark text" aria-controls="annotate-panel">
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4V6a2 2 0 0 1 1-2Z M8 9h9M8 13h6"/></svg>
+        <span class="dock-label">Annotate</span>
+      </button>
+      <button class="dock-btn" data-tool="watermark" title="Text or image watermark" aria-controls="watermark-panel">
+        <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c-2 4-7 9-7 13a7 7 0 0 0 14 0c0-4-5-9-7-13ZM9 15q0 3 3 3"/></svg>
+        <span class="dock-label">Watermark</span>
+      </button>
       <button class="dock-btn" data-tool="whiteout" title="Whiteout">
         <svg class="dock-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 13 9-10 8 7-9 10H9l-5-5a1.5 1.5 0 0 1 0-2zM8 9l8 7m-4 4h9"/></svg>
         <span class="dock-label">Whiteout</span>
@@ -618,6 +723,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/app.js?v=82"></script>
+  <script type="module" src="/app.js?v=83"></script>
 </body>
 </html>
