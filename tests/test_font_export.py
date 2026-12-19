@@ -392,3 +392,34 @@ def test_duplicate_falls_back_to_editable_runs_when_source_text_changes():
                 runs=[dict(line["runs"][0], text="Edited")], source_box=line["source_lines"][0])
     with fitz.open(stream=apply_edits(raw, EditRequest(texts=[copy]))) as doc:
         assert doc[0].get_text().splitlines() == ["AB", "Edited"]
+
+
+@pytest.mark.parametrize("alignment", ["left", "center", "right", "justify"])
+def test_fixed_width_replacement_reflows_at_original_size(alignment):
+    with fitz.open() as original:
+        page = original.new_page(width=600, height=600)
+        page.insert_text((90, 400), "Original", fontsize=14)
+        raw = original.tobytes()
+    text = "First line of a paragraph with several words. Second line of the same paragraph. Last line."
+    edit = dict(page_index=0, orig_x=.15, orig_y=.63, orig_width=.2, orig_height=.06,
+                x=.15, y=.4, width=.28, height=.18, alignment=alignment, auto_width=False,
+                new_text=text, font_size=14, runs=[dict(text=text, font_size=14, source_font="Helvetica")])
+    with fitz.open(stream=apply_edits(raw, EditRequest(text_replacements=[edit]))) as output:
+        page = output[0]
+        assert " ".join(page.get_text().split()) == text
+        rows = {}
+        for span in page.get_texttrace():
+            assert span["size"] == pytest.approx(14, abs=.01)
+            for char, _, origin, bbox in span["chars"]:
+                if not chr(char).isspace():
+                    rows.setdefault(round(origin[1], 1), fitz.Rect()).include_rect(bbox)
+        assert len(rows) > 1
+        for i, row in enumerate(rows.values()):
+            assert 89 <= row.x0 < row.x1 <= 259
+            assert 239 <= row.y0 < row.y1 <= 349
+            if alignment == "center":
+                assert (row.x0 + row.x1) / 2 == pytest.approx(174, abs=1)
+            if alignment in ("left", "justify"):
+                assert row.x0 == pytest.approx(90, abs=1)
+            if alignment == "right" or (alignment == "justify" and i < len(rows) - 1):
+                assert row.x1 == pytest.approx(258, abs=1)
