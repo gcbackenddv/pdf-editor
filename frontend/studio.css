@@ -432,3 +432,15 @@ body, button, input, select { font-family: Studio, Arial, sans-serif }
 .replace-close:hover, .replace-actions button:hover { background:var(--surface-2) }
 #replace-pdf button[value="open"] { background:var(--primary); color:white; border:0; box-shadow:0 3px 8px #ed202926 }
 #replace-pdf button[value="open"]:hover { background:var(--primary-hover) }
+
+.inline-editor-wrap > .resize-grip {
+  left:calc(100% + 3px); top:calc(100% + 3px);
+}
+.inline-editor-wrap > .resize-grip::after {
+  content:""; position:absolute; inset:2px auto auto 2px;
+  width:12px; height:12px; box-sizing:border-box; border-radius:3px;
+  background:var(--primary); border:2px solid white; box-shadow:0 1px 4px #0003;
+}
+@media (any-pointer:coarse) {
+  .inline-editor-wrap > .resize-grip::after { inset:3px auto auto 3px; width:14px; height:14px }
+}
