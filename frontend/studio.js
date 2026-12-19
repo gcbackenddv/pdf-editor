@@ -19,14 +19,22 @@ export const backgrounds = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa
   "#ddd6fe", "#a5f3fc", "#e5e7eb", "#111827", "#ffffff"];
 
 // The inspector edits the current inline selection or sets defaults for Add Text.
-export function setupStudio({ compact, addText, apply, remove, copy, duplicate, paste, hasCopy }) {
+export function setupStudio({ compact, alignSelected, addText, apply, remove, copy, duplicate, paste, hasCopy }) {
   const el = id => document.getElementById(id);
   const panel = el("studio");
   const toggle = el("styles-toggle");
   const header = panel.querySelector(".inspector-header");
   const footer = panel.querySelector(".studio-footer");
   const duplicateButton = el("type-duplicate");
-  function showSelection(selected) {
+  function showSelection(selected, fontSize, alignment) {
+    if (!session) {
+      for (const button of panel.querySelectorAll("[data-align]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.align === (alignment || defaults.alignment)));
+      }
+    }
+    if (!session && document.activeElement !== size) {
+      size.value = Number((fontSize ?? defaults.fontSize).toFixed(2));
+    }
     if (!session && selected) {
       if (duplicateButton.parentElement !== footer) footer.append(duplicateButton);
     } else if (duplicateButton.parentElement === footer) {
@@ -210,7 +218,7 @@ export function setupStudio({ compact, addText, apply, remove, copy, duplicate, 
       return;
     }
     if ("bgColor" in btn.dataset) change("bgColor", btn.dataset.bgColor || null);
-    if (align) change("alignment", align);
+    if (align && (session || !alignSelected(align))) change("alignment", align);
     if (color) change("color", color);
     if (format === "bold") change("fontWeight", fmt.fontWeight >= 600 ? 400 : 700);
     else if (format) change(format, !fmt[format]);
